@@ -187,6 +187,11 @@ type socket struct {
 }
 
 func (a *App) wsHandler(w http.ResponseWriter, r *http.Request) {
+	if !a.WS.addSocket() {
+		http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	defer a.WS.removeSocket()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// The socket carries its own authentication (a token per
 		// document); the origin is not part of it, as in server-rs.
@@ -201,8 +206,8 @@ func (a *App) wsHandler(w http.ResponseWriter, r *http.Request) {
 	slog.Info("ws connection opened", "connection_id", s.id)
 
 	// The request's context ends when the handler returns; the socket's
-	// own ends when any of its three loops does.
-	ctx, cancel := context.WithCancel(context.Background())
+	// own ends when any of its three loops does or when the server shuts down.
+	ctx, cancel := context.WithCancel(a.WS.socketCtx)
 	defer cancel()
 	go s.writeLoop(ctx, cancel)
 	go s.heartbeat(ctx, cancel)

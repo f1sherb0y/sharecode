@@ -101,14 +101,20 @@ func Run(ctx context.Context, migrations fs.FS) error {
 	}
 	slog.Info("sharecode server-go listening", "addr", addr)
 	srv := &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
+		if err := app.WS.Shutdown(shutdown); err != nil {
+			slog.Warn("ws shutdown timed out before all writers drained", "error", err)
+		}
 	}()
 	if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-shutdownDone
 	return nil
 }

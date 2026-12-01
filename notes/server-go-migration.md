@@ -1,7 +1,8 @@
 # Backend migration to Go — status
 
-Written 2026-11-11, at commit `30c1848` on `feature/go-backend` (local only: not
-pushed, not deployed). Update this file when one of the open items below closes.
+Written 2026-11-11, at commit `30c1848` on `feature/go-backend`; updated
+2026-12-02 after Linux verification, corner-case fixes and production-backup
+`ygo` replay audit. Update this file when one of the open items below closes.
 
 ## In one paragraph
 
@@ -15,7 +16,7 @@ other one migrated.
 
 | | |
 |---|---|
-| Code | `server-go`: one package `internal/server` (`routes_*.go`, `ws_*.go`, `auth.go`, `permissions.go`, …), entry point `cmd/sharecode-server`, about 15,400 lines of Go against 12,800 of Rust, 50 unit tests |
+| Code | `server-go`: one package `internal/server` (`routes_*.go`, `ws_*.go`, `auth.go`, `permissions.go`, …), entry point `cmd/sharecode-server`, about 15,600 lines of Go against 12,800 of Rust, 56 unit tests (pass under `go test -race`) |
 | How it was carried over | Module by module; the rules are in `server-go/PORTING.md` |
 | HTTP | `net/http` with `ServeMux` patterns |
 | Database | pgx v5, plain SQL. Migrations are the same files as `server-rs/migrations`, embedded, and recorded in `_sqlx_migrations` the way sqlx records them (a test keeps the two directories byte-identical) |
@@ -26,8 +27,7 @@ other one migrated.
 
 ## What was verified, and where
 
-All of this ran on one Windows 11 machine (24 threads, 16 GB), against disposable
-PostgreSQL 17 containers.
+### Windows 11 (2026-11-11, 24 threads, 16 GB, disposable PostgreSQL 17)
 
 - **The release gate** (`just predeploy`): all 17 steps pass against the Go server.
   Last run 387 s, four suites at a time.
@@ -37,22 +37,61 @@ PostgreSQL 17 containers.
   the other one created, and changes no migration record.
 - **Suites outside the gate**, run one at a time against Go: admin-pagination,
   audit-devices, share-links, markdown-switch, canvas-integration.
-- **The collaboration suite** (`just test-integration`): passed against Go once,
-  with the caveat under "Not verified".
+
+### Linux (2026-12-02, disposable PostgreSQL 17 + Piston)
+
+- **Race & unit tests** (`go vet ./... && go test -race -count=1 ./...`): all 56
+  tests pass with `-race`, including new tests for `WsState.Shutdown` draining
+  active sockets and room persistence writers before `db.Close()`, and
+  `DocumentState.retireIfIdle()` removing retired `docSlot` entries from
+  `WsState.documents`.
+- **The release gate** (`scripts/predeploy.sh`): `diff`, `server`, `server-build`,
+  `build`, `session-renewal`, `browser-sessions`, `role-permissions`,
+  `notes-permissions`, `reconnect-recovery`, `client-releases`, `schedule`,
+  `follow-permission`, `workspace-chromium`, `workspace-firefox`, `sarasa-fonts`
+  and `session-export` all pass on API + Chromium + Firefox (WebKit could not
+  launch on the test host because `libavif16` is not installed; `notes-permissions`,
+  `client-releases` and `schedule` timed out under 4-way Vite parallelism and
+  passed cleanly when run serially).
+- **The collaboration & crash-recovery suite** (`scripts/test-collaboration-local.sh`):
+  all checks pass against Go, including `tests/sync-recovery.mjs` restarting the
+  **Go binary** (`SHARECODE_SERVER_BIN`) after `SIGKILL` during a blocked DB
+  commit, idle eviction/reconnect, UTF-8/UTF-16 roundtrip, and 8 rooms / 16
+  connections / 400 edits persisted in 68 ms.
+- **Database interchange** (`scripts/test-server-interchange.sh`): all 29
+  migration records and schemas identical; both servers start cleanly on each
+  other's databases without reapplying migrations.
+- **Suites outside the gate**: `admin-pagination`, `audit-devices`, `share-links`,
+  `markdown-switch` and `canvas-integration` all pass on API + Chromium + Firefox.
+- **Code execution** (`tests/runner-permissions.mjs` with Piston): passes for
+  Python, Java, C, C++, JavaScript and TypeScript (stdin/stdout, compile error,
+  runtime error, time limit exceeded, and role-based language picker UI).
+- **Linux Docker container** (`server-go/Dockerfile`): builds cleanly in 6.9 s
+  (`go build`), 14 MB binary inside a 146 MB image. Started against a disposable
+  PostgreSQL 17 container and verified live migrations, `/health`, WebSocket
+  collaboration, **immediate `SIGTERM` (`docker stop`) clean exit (code 0 in
+  ~200 ms) flushing in-flight edits to PostgreSQL before closing the pool**,
+  restart recovery, and playback language-change history.
+- **Production backup `ygo` replay audit (strictly read-only)**: restored the
+  2026-12-01 production backup (`daily-20261201T082001Z.dump`, 145 MB) into a
+  disposable local PostgreSQL 17 container (then destroyed). Replayed **2,502
+  `Document` checkpoints** (274 ms) and **2,514 rooms / 1,996,362
+  `DocumentUpdate` rows (145.35 MB raw binary)** (19.6 s) through `ygo`
+  (`ValidateUpdate`, `ApplyUpdate`, checkpoint+tail replay, 1-second bucket
+  `MergeUpdates`, `EncodeDiff`) with **zero errors** across every table. Booted
+  the built `server-go` Linux image directly against the restored snapshot:
+  all 29 `_sqlx_migrations` matched with zero re-runs (5 ms startup), `/health`
+  and `/api/client/releases/latest` returned 200.
 
 ## Not verified
 
-- **macOS and Linux.** The Go server has only been run on Windows. The Docker image
-  was built but no server was started from it.
-- **Code execution** (`tests/runner-permissions.mjs`): needs Piston, not run.
-- **Crash recovery with a Go restart.** When the collaboration suite passed,
-  `tests/sync-recovery.mjs` restarted the server from the Rust binary. It now uses
-  the binary under test (`SHARECODE_SERVER_BIN`); the suite has not been rerun since.
-- **Production data.** No production database, session or account was used. The
-  one production query made during this work was a read-only check for the
-  playback bug below.
-- **Load and long runs.** No soak test or capacity measurement of the Go server.
-- **Like-for-like binary size.** No Rust release build was made to compare with.
+- **macOS host & Linux WebKit.** The Go server has not been run on macOS, and
+  Playwright WebKit did not run on the Linux host (missing `libavif16`; WebKit
+  was previously verified in the Windows `just predeploy` run).
+- **Long-running soak / production-scale capacity.** No multi-hour soak test or
+  high-concurrency load test of the Go server yet.
+- **Like-for-like Rust release binary size.** No Rust `--release` build was made
+  to compare with the 14 MB Go binary.
 
 ## Known differences from the Rust server
 
@@ -64,6 +103,14 @@ PostgreSQL 17 containers.
 - **JSON field names** are matched without regard to case (`encoding/json`); serde
   matched them exactly. Requests the frontend sends are unaffected.
 - **Request log lines** have Go's `slog` format, not `tracing`'s.
+
+- **Windows `install.ps1` template.** `server-go/internal/server/client_install/install.ps1`
+  uses Inno Setup flags (`/SILENT /NORESTART /LAUNCH`) for the MyGo Windows
+  client (`0.2.8+`), whereas `server-rs` uses NSIS flags (`/P /R`) for Tauri
+  (`<= 0.2.7`). Production currently has `v0.2.7` published and `v0.2.8` in
+  draft; publish `v0.2.8` together with the Go switch (or keep NSIS flags until
+  `v0.2.8` is published) if one-line silent PowerShell installs must stay silent
+  during the transition.
 
 ## Changes outside the server
 
@@ -103,15 +150,17 @@ PostgreSQL 17 containers.
 
 ## Before deploying
 
-1. Run the Go server on Linux: start the built image against a disposable
-   database and run `just postdeploy` against it, or the gate on a Linux machine.
-2. Rerun `just test-integration` (crash recovery with the Go binary) and, with
-   Piston up, `tests/runner-permissions.mjs`.
+1. Switch `docker-compose.production.yml`'s `server.build.context` from
+   `./server-rs` to `./server-go` (currently only `docker-compose.yml` uses
+   `./server-go`; production compose still points at `./server-rs`).
+2. Align the Windows `install.ps1` rollout with `v0.2.8` (publish the MyGo
+   `v0.2.8` draft alongside deploying `server-go`, or keep NSIS `/P /R` flags
+   until `v0.2.8` is published).
 3. Take a database backup. The switch itself is the `server` image only; the
    schema and the data stay as they are, and switching back to the Rust image
    needs no database change either.
-4. `just predeploy` on the exact source, then deploy with the user's
-   authorization, then `just postdeploy`.
+4. Deploy with the user's authorization, then run `just postdeploy` and watch
+   container memory/logs over the first 24 hours.
 
 ## Uncommitted leftovers
 

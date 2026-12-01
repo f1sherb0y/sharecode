@@ -23,8 +23,9 @@ type ConnectionID = uint64
 // docSlot holds one room's document while it is open. Its lock serializes
 // loading: only that room waits, the registry lock never spans I/O.
 type docSlot struct {
-	mu  sync.Mutex
-	doc *DocumentState
+	mu      sync.Mutex
+	doc     *DocumentState
+	retired bool
 }
 
 // WsState is the registry of open documents.
@@ -41,10 +42,81 @@ type WsState struct {
 	// that change who may do what hold the write lock around the database
 	// change and the revocation that follows.
 	access sync.RWMutex
+
+	shutdownMu      sync.Mutex
+	socketsClosed   bool
+	socketCtx       context.Context
+	socketCancel    context.CancelFunc
+	sockets         sync.WaitGroup
+	writersStopOnce sync.Once
+	writersStop     chan struct{}
+	writers         sync.WaitGroup
 }
 
 func newWsState(app *App) *WsState {
-	return &WsState{app: app, documents: map[string]*docSlot{}}
+	socketCtx, socketCancel := context.WithCancel(context.Background())
+	return &WsState{
+		app:          app,
+		documents:    map[string]*docSlot{},
+		socketCtx:    socketCtx,
+		socketCancel: socketCancel,
+		writersStop:  make(chan struct{}),
+	}
+}
+
+func (s *WsState) addSocket() bool {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.socketsClosed {
+		return false
+	}
+	s.sockets.Add(1)
+	return true
+}
+
+func (s *WsState) removeSocket() { s.sockets.Done() }
+
+func (s *WsState) startWriter(name string, live *DocumentState, durable *ygo.Doc, seq int64, rx chan pendingUpdate, ops writerOps) {
+	s.writers.Add(1)
+	go func() {
+		defer s.writers.Done()
+		runWriter(ops, name, live, durable, seq, rx, s.writersStop)
+	}()
+}
+
+// Shutdown stops accepting WebSocket connections, closes active sockets so no
+// further edits can be queued, and flushes all active room writers before returning.
+func (s *WsState) Shutdown(ctx context.Context) error {
+	s.shutdownMu.Lock()
+	s.socketsClosed = true
+	s.socketCancel()
+	s.shutdownMu.Unlock()
+
+	socketsDone := make(chan struct{})
+	go func() {
+		s.sockets.Wait()
+		close(socketsDone)
+	}()
+	select {
+	case <-socketsDone:
+	case <-ctx.Done():
+		s.writersStopOnce.Do(func() { close(s.writersStop) })
+		return ctx.Err()
+	}
+
+	s.writersStopOnce.Do(func() { close(s.writersStop) })
+
+	writersDone := make(chan struct{})
+	go func() {
+		s.writers.Wait()
+		close(writersDone)
+	}()
+	select {
+	case <-writersDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *WsState) newConnectionID() ConnectionID { return s.nextConnectionID.Add(1) }
@@ -75,28 +147,47 @@ func (s *WsState) getDocument(name string) *DocumentState {
 // document first when nobody has it open.
 func (s *WsState) attachDocument(ctx context.Context, name string, id ConnectionID, sender *Outbound,
 	actorID, shareLinkID, loginSessionID *string, username string) (*DocumentState, SessionColor, error) {
-	s.documentsMu.Lock()
-	slot := s.documents[name]
-	if slot == nil {
-		slot = &docSlot{}
-		s.documents[name] = slot
-	}
-	s.documentsMu.Unlock()
+	var slot, prev *docSlot
+	for {
+		s.documentsMu.Lock()
+		slot = s.documents[name]
+		if slot == nil || slot == prev {
+			slot = &docSlot{}
+			s.documents[name] = slot
+		}
+		s.documentsMu.Unlock()
 
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
+		slot.mu.Lock()
+		if !slot.retired {
+			break
+		}
+		slot.mu.Unlock()
+		prev = slot
+	}
+
 	if slot.doc == nil {
 		persistence := make(chan pendingUpdate, maxPendingUpdates)
 		loaded, durable, seq, err := loadDocumentState(ctx, s.app.DB, name, persistence)
 		if err != nil {
+			slot.retired = true
+			slot.mu.Unlock()
+			s.documentsMu.Lock()
+			if s.documents[name] == slot {
+				delete(s.documents, name)
+			}
+			s.documentsMu.Unlock()
 			return nil, SessionColor{}, err
 		}
+		loaded.ws = s
+		loaded.name = name
 		loaded.slot = slot
-		go runWriter(s.app.DB, name, loaded, durable, seq, persistence)
+		s.startWriter(name, loaded, durable, seq, persistence, pgWriterOps(s.app.DB))
 		slot.doc = loaded
 	}
 	doc := slot.doc
-	return doc, doc.addConnection(id, sender, actorID, shareLinkID, loginSessionID, username), nil
+	color := doc.addConnection(id, sender, actorID, shareLinkID, loginSessionID, username)
+	slot.mu.Unlock()
+	return doc, color, nil
 }
 
 func (s *WsState) detachDocument(name string, id ConnectionID, doc *DocumentState) {
@@ -276,6 +367,8 @@ type DocumentState struct {
 	storageFailed atomic.Bool
 	isEnded       atomic.Bool
 
+	ws   *WsState
+	name string
 	slot *docSlot
 }
 
@@ -388,12 +481,21 @@ func (d *DocumentState) removeConnection(id ConnectionID) {
 // retireIfIdle closes the room when nothing is waiting to be stored and
 // nobody is connected. The writer calls it; true ends the writer.
 func (d *DocumentState) retireIfIdle() bool {
+	ws := d.ws
 	slot := d.slot
+	if ws != nil {
+		ws.documentsMu.Lock()
+		defer ws.documentsMu.Unlock()
+	}
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	if d.pendingCount.Load() == 0 && d.connectionCount() == 0 {
 		if slot.doc == d {
 			slot.doc = nil
+			slot.retired = true
+			if ws != nil && ws.documents[d.name] == slot {
+				delete(ws.documents, d.name)
+			}
 		}
 		return true
 	}

@@ -47,60 +47,153 @@ func pendingBarrier(id string, connection ConnectionID, outgoing *Outbound) pend
 		outgoing: outgoing, barrier: &id}
 }
 
-// runWriter is the writer of one room. It ends when the room retires.
-func runWriter(db *pgxpool.Pool, name string, live *DocumentState, durable *ygo.Doc, seq int64, rx chan pendingUpdate) {
+type writerOps struct {
+	commit   func(ctx context.Context, name string, batch []pendingUpdate) (int64, error)
+	snapshot func(ctx context.Context, name string, doc *ygo.Doc, seq int64) error
+}
+
+func pgWriterOps(db *pgxpool.Pool) writerOps {
+	return writerOps{
+		commit: func(ctx context.Context, name string, batch []pendingUpdate) (int64, error) {
+			return commitBatch(ctx, db, name, batch)
+		},
+		snapshot: func(ctx context.Context, name string, doc *ygo.Doc, seq int64) error {
+			return saveSnapshot(ctx, db, name, doc, seq)
+		},
+	}
+}
+
+func isStopped(stop <-chan struct{}) bool {
+	if stop == nil {
+		return false
+	}
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// runWriter is the writer of one room. It ends when the room retires or the
+// server shuts down after flushing queued updates.
+func runWriter(ops writerOps, name string, live *DocumentState, durable *ygo.Doc, seq int64, rx chan pendingUpdate, stop <-chan struct{}) {
 	ctx := context.Background()
 	lastSnapshot := time.Now()
 	dirty := false
 	idle := time.NewTimer(2 * time.Second)
 	defer idle.Stop()
 	for {
-		idle.Reset(2 * time.Second)
+		shuttingDown := isStopped(stop)
 		var first pendingUpdate
-		select {
-		case first = <-rx:
-		case <-idle.C:
-			if dirty && time.Since(lastSnapshot) >= snapshotInterval {
-				if saveSnapshot(ctx, db, name, durable, seq) == nil {
-					dirty = false
+		if shuttingDown {
+			select {
+			case first = <-rx:
+			default:
+				if dirty {
+					flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					if err := ops.snapshot(flushCtx, name, durable, seq); err != nil {
+						slog.Warn("shutdown checkpoint failed; retaining log", "room_id", name, "error", err)
+					} else {
+						dirty = false
+					}
+					cancel()
 				}
-				lastSnapshot = time.Now()
-			}
-			// There are no accepted updates in flight when the queue is
-			// empty. A failed snapshot is safe: the committed log remains.
-			if live.retireIfIdle() {
+				live.retireIfIdle()
 				return
 			}
-			continue
+		} else {
+			if !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			idle.Reset(2 * time.Second)
+			select {
+			case first = <-rx:
+			case <-stop:
+				continue
+			case <-idle.C:
+				if dirty && time.Since(lastSnapshot) >= snapshotInterval {
+					if ops.snapshot(ctx, name, durable, seq) == nil {
+						dirty = false
+					}
+					lastSnapshot = time.Now()
+				}
+				// There are no accepted updates in flight when the queue is
+				// empty. A failed snapshot is safe: the committed log remains.
+				if live.retireIfIdle() {
+					return
+				}
+				continue
+			}
 		}
 
 		batch := []pendingUpdate{first}
 		bytes := len(first.update)
-		window := time.NewTimer(batchWindow)
+		var window *time.Timer
+		if !shuttingDown {
+			window = time.NewTimer(batchWindow)
+		}
 	collect:
 		for len(batch) < 128 && bytes < 256*1024 {
-			select {
-			case entry := <-rx:
-				bytes += len(entry.update)
-				batch = append(batch, entry)
-			case <-window.C:
-				break collect
+			if shuttingDown {
+				select {
+				case entry := <-rx:
+					bytes += len(entry.update)
+					batch = append(batch, entry)
+				default:
+					break collect
+				}
+			} else {
+				select {
+				case entry := <-rx:
+					bytes += len(entry.update)
+					batch = append(batch, entry)
+				case <-stop:
+					shuttingDown = true
+				case <-window.C:
+					break collect
+				}
 			}
 		}
-		window.Stop()
+		if window != nil {
+			window.Stop()
+		}
 
 		started := time.Now()
 		retry := 100 * time.Millisecond
 		var committed int64
 		for {
+			if !shuttingDown && isStopped(stop) {
+				shuttingDown = true
+			}
+			commitCtx := ctx
+			var cancel context.CancelFunc
+			if shuttingDown {
+				commitCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			}
 			var err error
-			if committed, err = commitBatch(ctx, db, name, batch); err == nil {
+			committed, err = ops.commit(commitCtx, name, batch)
+			if cancel != nil {
+				cancel()
+			}
+			if err == nil {
 				break
 			}
 			slog.Error("room log commit failed; retrying retained batch", "room_id", name, "error", err, "pending_bytes", live.pendingBytes.Load())
 			live.storageFailed.Store(true)
 			live.sendPersistenceStatus(name, true)
-			time.Sleep(retry)
+			if shuttingDown {
+				slog.Error("dropping uncommitted batch on shutdown after db error", "room_id", name, "updates", len(batch), "error", err)
+				return
+			}
+			select {
+			case <-time.After(retry):
+			case <-stop:
+				shuttingDown = true
+			}
 			retry = min(retry*2, 3*time.Second)
 		}
 		seq = max(seq, committed)
@@ -134,8 +227,8 @@ func runWriter(db *pgxpool.Pool, name string, live *DocumentState, durable *ygo.
 		}
 		live.sendPersistenceStatus(name, false)
 		slog.Debug("room log committed", "room_id", name, "updates", len(batch), "bytes", bytes, "elapsed_ms", time.Since(started).Milliseconds(), "seq", seq)
-		if dirty && time.Since(lastSnapshot) >= snapshotInterval {
-			if err := saveSnapshot(ctx, db, name, durable, seq); err != nil {
+		if dirty && !shuttingDown && time.Since(lastSnapshot) >= snapshotInterval {
+			if err := ops.snapshot(ctx, name, durable, seq); err != nil {
 				slog.Warn("checkpoint failed; retaining log", "room_id", name, "error", err)
 			} else {
 				dirty = false
