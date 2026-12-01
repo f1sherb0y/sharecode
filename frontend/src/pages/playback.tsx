@@ -1,6 +1,6 @@
 import { loadCanvasView, prepareEditorView } from '@/lib/editor-loaders'
 import { translateError } from '@/i18n/errors'
-import { type CSSProperties, useState, useEffect, useRef, lazy, Suspense } from 'react'
+import { type CSSProperties, useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useViewportHeight } from '@/hooks/use-viewport-height'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,7 @@ import { ArrowLeft, StickyNote, PanelRightClose } from 'lucide-react'
 import type * as Monaco from 'monaco-editor'
 import pako from 'pako'
 import type * as Y from 'yjs'
-import { DocumentReplay } from '@/lib/document-replay'
+import { DocumentReplay, type LanguageChange, type PlaybackView } from '@/lib/document-replay'
 import { canViewRoomPlayback } from '@/lib/room-permissions'
 import { PlaybackControls } from '@/components/features/playback-controls'
 import { RoomViewSwitch } from '@/components/features/room-view-switch'
@@ -31,7 +31,7 @@ import { createMonacoEditorOptions, resolveMonacoLanguage } from '@/lib/monaco-c
 import { loadMonaco } from '@/lib/monaco-loader'
 import { loadEditorFont, watchEditorFontMetrics } from '@/lib/editor-font'
 import type { Editor } from '@milkdown/kit/core'
-import type { Room } from '@/types'
+import type { Language, Room } from '@/types'
 
 const PLAYBACK_SPEED_OPTIONS = [0.5, 1, 2, 5, 10] as const
 
@@ -75,14 +75,13 @@ export function PlaybackPage() {
   const { font, fontSize } = useFontStore()
   const isCompactViewport = useCompactViewport()
 
-  const view = searchParams.get('view') === 'canvas' ? 'canvas' : 'editor'
+  const view: PlaybackView = searchParams.get('view') === 'canvas' ? 'canvas' : 'editor'
   const [editorActivated, setEditorActivated] = useState(view === 'editor')
   useEffect(() => { if (view === 'editor') setEditorActivated(true) }, [view])
-  const replayRef = useRef<DocumentReplay | null>(null)
-  const [replayDoc, setReplayDoc] = useState<Y.Doc | null>(null)
-  const timestampRef = useRef(0)
   const [room, setRoom] = useState<Room | null>(null)
   const [updates, setUpdates] = useState<Update[]>([])
+  const [initialLanguage, setInitialLanguage] = useState<Language | null>(null)
+  const [languageChanges, setLanguageChanges] = useState<LanguageChange[]>([])
   const playbackSpeed = parsePlaybackSpeed(searchParams.get('speed'))
   const [startMs, setStartMs] = useState(0)
   const [endMs, setEndMs] = useState(0)
@@ -101,18 +100,71 @@ export function PlaybackPage() {
     enabled: !!roomId,
   })
 
+  const replay = useMemo(
+    () => new DocumentReplay(updates, {
+      initialLanguage,
+      fallbackLanguage: room?.language,
+      languageChanges,
+    }),
+    [updates, initialLanguage, room?.language, languageChanges],
+  )
+  useEffect(() => () => replay.destroy(), [replay])
+
+  const replayResult = useMemo(() => {
+    if (updates.length === 0) return { snapshot: null, failed: false }
+    try {
+      return { snapshot: replay.seekState(currentTimestamp), failed: false }
+    } catch {
+      return { snapshot: null, failed: true }
+    }
+  }, [replay, updates.length, currentTimestamp])
+  useEffect(() => {
+    if (replayResult.failed) setError(t('playback.loadFailed'))
+  }, [replayResult.failed, t])
+
+  const replayDoc: Y.Doc | null = replayResult.snapshot?.doc ?? null
+  const activeLanguage: Language = replayResult.snapshot?.language ?? room?.language ?? 'javascript'
+  const activeView: PlaybackView | null = replayResult.snapshot?.view ?? null
+  const isMarkdown = activeLanguage === 'markdown'
+
+  const replayDocRef = useRef<Y.Doc | null>(null)
+  replayDocRef.current = replayDoc
+  const activeLanguageRef = useRef<Language>(activeLanguage)
+  activeLanguageRef.current = activeLanguage
+
+  const hasExplicitViewRef = useRef(searchParams.has('view'))
+  const lastAutoViewRef = useRef<PlaybackView | null>(null)
+  useEffect(() => {
+    lastAutoViewRef.current = null
+  }, [replay])
+  useEffect(() => {
+    if (!activeView) return
+    const previous = lastAutoViewRef.current
+    if (previous === activeView) return
+    lastAutoViewRef.current = activeView
+    if (previous === null && hasExplicitViewRef.current) return
+    if (activeView !== view) {
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev)
+        next.set('view', activeView)
+        return next
+      }, { replace: true })
+    }
+  }, [activeView, view, setSearchParams])
+
   const editorRef = useRef<HTMLDivElement>(null)
   const monacoRef = useRef<typeof Monaco | null>(null)
   const playbackEditorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
   const playbackModelRef = useRef<Monaco.editor.ITextModel | null>(null)
+  const [monacoActivated, setMonacoActivated] = useState(false)
+  useEffect(() => {
+    if (editorActivated && !isMarkdown && updates.length > 0) setMonacoActivated(true)
+  }, [editorActivated, isMarkdown, updates.length])
 
-  const isMarkdown = room?.language === 'markdown'
   const markdownContainerRef = useRef<HTMLDivElement>(null)
   const markdownEditorRef = useRef<Editor | null>(null)
   const lastMarkdownRef = useRef<string | null>(null)
   const markdownRuntime = useRef<typeof import('@/lib/playback-markdown') | null>(null)
-  const getCodeFromDocument = (doc: Y.Doc, editor?: Editor | null) => editor && markdownRuntime.current
-    ? markdownRuntime.current.getMarkdown(doc, editor) : doc.getText('codemirror').toString()
 
   useEffect(() => {
     const normalized = new URLSearchParams(searchParams)
@@ -146,6 +198,7 @@ export function PlaybackPage() {
       try {
         setIsLoading(true)
         setError('')
+        setMonacoActivated(false)
 
         const { room } = await api.getRoom(roomId)
         if (isCancelled) return
@@ -174,6 +227,13 @@ export function PlaybackPage() {
           userId: u.userId,
         }))
 
+        const processedLanguageChanges: LanguageChange[] = (updatesData.languageChanges ?? []).map((change) => ({
+          timestampMs: new Date(change.timestamp).getTime(),
+          language: change.language,
+        }))
+
+        setInitialLanguage(updatesData.initialLanguage ?? null)
+        setLanguageChanges(processedLanguageChanges)
         setUpdates(processedUpdates)
         const start = processedUpdates[0]!.timestampMs
         const end = processedUpdates[processedUpdates.length - 1]!.timestampMs
@@ -205,31 +265,16 @@ export function PlaybackPage() {
     }
   }, [roomId, user, t])
 
+  // Initialize Monaco playback editor lazily the first time a code segment is viewed.
+  // Keep it mounted (hidden during Markdown/Canvas segments) so switching back is instant.
   useEffect(() => {
-    const replay = new DocumentReplay(updates)
-    replayRef.current = replay
-    setReplayDoc(replay.seek(timestampRef.current))
-    return () => { replay.destroy(); replayRef.current = null }
-  }, [updates])
-
-  useEffect(() => {
-    timestampRef.current = currentTimestamp
-    try {
-      if (replayRef.current) setReplayDoc(replayRef.current.seek(currentTimestamp))
-    } catch { setError(t('playback.loadFailed')) }
-  }, [currentTimestamp, updates, t])
-
-  // Initialize Monaco playback editor (code rooms only)
-  useEffect(() => {
-    if (!editorActivated || isMarkdown) return
-    if (!room || !editorRef.current || playbackEditorRef.current) return
+    if (!monacoActivated || !room || !editorRef.current || playbackEditorRef.current) return
     if (updates.length === 0) return
 
     let cancelled = false
     let stopFontWatch: (() => void) | undefined
 
     try {
-      const initialText = getCodeFromDocument(replayRef.current!.doc, markdownEditorRef.current)
       loadMonaco().then((monaco) => {
         if (cancelled || !editorRef.current) return
         monacoRef.current = monaco
@@ -238,9 +283,10 @@ export function PlaybackPage() {
           if (!cancelled) monaco.editor.remeasureFonts()
         }).catch(() => {})
 
+        const initialText = replayDocRef.current?.getText('codemirror').toString() ?? ''
         const model = monaco.editor.createModel(
           initialText,
-          resolveMonacoLanguage(room.language),
+          resolveMonacoLanguage(activeLanguageRef.current),
         )
         model.setEOL(monaco.editor.EndOfLineSequence.LF)
         playbackModelRef.current = model
@@ -270,9 +316,9 @@ export function PlaybackPage() {
       playbackModelRef.current?.dispose()
       playbackModelRef.current = null
     }
-  }, [editorActivated, room, updates, isMarkdown])
+  }, [monacoActivated, room, updates])
 
-  // Initialize read-only Milkdown preview for markdown rooms.
+  // Initialize read-only Milkdown preview for markdown segments.
   // Reconstruct the canonical XML fragment, then serialize with the same schema as the
   // live editor (including mermaid diagrams and inline images) instead of
   // showing raw base64 data-URLs in a code editor.
@@ -293,11 +339,11 @@ export function PlaybackPage() {
       return editor
     })
       .then((editor) => {
-        if (!editor) return
-        if (cancelled) return
+        if (!editor || cancelled) return
         markdownEditorRef.current = editor
         lastMarkdownRef.current = null
-        const text = getCodeFromDocument(replayRef.current!.doc, markdownEditorRef.current)
+        if (!replayDocRef.current) return
+        const text = markdownRuntime.current!.getMarkdown(replayDocRef.current, editor)
         markdownRuntime.current!.replaceMarkdown(editor, text)
         lastMarkdownRef.current = text
       })
@@ -334,22 +380,29 @@ export function PlaybackPage() {
     })
   }, [font, fontSize])
 
-  // Update content at timestamp
+  // Re-layout Monaco after returning from Markdown or Canvas.
   useEffect(() => {
-    if (updates.length === 0) return
+    if (view === 'editor' && !isMarkdown) {
+      playbackEditorRef.current?.layout()
+    }
+  }, [view, isMarkdown])
+
+  // Update content & syntax highlighting at timestamp
+  useEffect(() => {
+    if (updates.length === 0 || !replayDoc) return
 
     if (isMarkdown) {
       const editor = markdownEditorRef.current
-      if (!editor) return
-      const text = getCodeFromDocument(replayRef.current!.doc, markdownEditorRef.current)
+      if (!editor || !markdownRuntime.current) return
+      const text = markdownRuntime.current.getMarkdown(replayDoc, editor)
       if (text === lastMarkdownRef.current) return
-      markdownRuntime.current!.replaceMarkdown(editor, text)
+      markdownRuntime.current.replaceMarkdown(editor, text)
       lastMarkdownRef.current = text
       return
     }
 
     if (playbackModelRef.current) {
-      const newText = getCodeFromDocument(replayRef.current!.doc, markdownEditorRef.current)
+      const newText = replayDoc.getText('codemirror').toString()
       const currentText = playbackModelRef.current.getValue()
 
       if (newText !== currentText) {
@@ -361,13 +414,13 @@ export function PlaybackPage() {
       }
     }
 
-    if (room?.language && monacoRef.current && playbackModelRef.current) {
+    if (monacoRef.current && playbackModelRef.current) {
       monacoRef.current.editor.setModelLanguage(
         playbackModelRef.current,
-        resolveMonacoLanguage(room.language),
+        resolveMonacoLanguage(activeLanguage),
       )
     }
-  }, [currentTimestamp, updates, isMarkdown, room?.language])
+  }, [currentTimestamp, updates, replayDoc, isMarkdown, activeLanguage])
 
   // Auto-play
   useEffect(() => {
@@ -440,7 +493,7 @@ export function PlaybackPage() {
               isCompactViewport ? 'px-1 py-0 leading-5' : 'px-1 py-0'
             )}
           >
-            {room?.language}
+            {activeLanguage}
           </Badge>
         </div>
         <RoomViewSwitch onPrepare={target => prepareEditorView(target, isMarkdown)} value={view} onChange={value => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('view', value); return next }, { replace: true })} />
@@ -460,16 +513,15 @@ export function PlaybackPage() {
       {/* Editor + Notes */}
       <div className="relative flex-1 flex overflow-hidden min-w-0">
         <div className="flex-1 overflow-hidden min-w-0">
-          {editorActivated && <div className={view === 'canvas' ? 'hidden' : 'h-full w-full'}>
-          {isMarkdown ? (
+          {monacoActivated && (
+            <div ref={editorRef} className={view === 'editor' && !isMarkdown ? 'h-full w-full' : 'hidden'} />
+          )}
+          {editorActivated && isMarkdown && (
             // `.md-editor` wrapper reuses the live editor's typography & theme CSS
-            <div className="md-editor h-full w-full overflow-y-auto" style={{ '--md-font-size': `${fontSize}px`, '--md-font-family': fontFamilyStack(font) } as CSSProperties}>
+            <div className={view === 'canvas' ? 'hidden' : 'md-editor h-full w-full overflow-y-auto'} style={{ '--md-font-size': `${fontSize}px`, '--md-font-family': fontFamilyStack(font) } as CSSProperties}>
               <div translate="no" className="notranslate min-h-full" ref={markdownContainerRef} />
             </div>
-          ) : (
-            <div ref={editorRef} className="h-full w-full" />
           )}
-          </div>}
           {view === 'canvas' && replayDoc && <Suspense fallback={<Spinner />}>
             <CanvasView key={replayDoc.guid} doc={replayDoc} canEdit={false} theme={theme} replay />
           </Suspense>}

@@ -46,7 +46,7 @@ const imagePlugin = $view(imageSchema.node, () => node => {
   img.alt = String(node.attrs.alt ?? '')
   return { dom: img }
 })
-function Code({ doc, language, theme, timestamp }: { doc: Y.Doc; language: Language; theme: 'light' | 'dark'; timestamp: number }) {
+function Code({ doc, language, theme, timestamp, visible }: { doc: Y.Doc; language: Language; theme: 'light' | 'dark'; timestamp: number; visible: boolean }) {
   const root = useRef<HTMLDivElement>(null)
   const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
   const latest = useRef({ doc, language, theme }); latest.current = { doc, language, theme }
@@ -66,6 +66,9 @@ function Code({ doc, language, theme, timestamp }: { doc: Y.Doc; language: Langu
     })
     return () => { cancelled = true; stopFontWatch?.(); editor.current?.dispose(); editor.current = null; model?.dispose() }
   }, [])
+  useEffect(() => {
+    if (visible) editor.current?.layout()
+  }, [visible])
   useEffect(() => {
     void loadMonaco().then(monaco => {
       const model = editor.current?.getModel()
@@ -150,17 +153,25 @@ function Canvas({ doc, timestamp, theme }: { doc: Y.Doc; timestamp: number; them
 function Player() {
   const { t, i18n } = useTranslation()
   const [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [speed, setSpeed] = useState(1)
-  const [view, setView] = useState<'editor' | 'canvas'>('editor'), [notes, setNotes] = useState(false)
+  const [notes, setNotes] = useState(false)
   const [theme, setTheme] = useState<'light' | 'dark'>(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
   const updates = useMemo(() => session.updates.map(u => ({ timestampMs: u.at, update: u.data ? decodeBytes(u.data) : new Uint8Array([0, 0]) })), [])
-  const replay = useMemo(() => new DocumentReplay(updates), [updates])
+  const replay = useMemo(() => new DocumentReplay(updates, { fallbackLanguage: session.language }), [updates])
   const revision = useMemo(() => {
     let lo = 0, hi = session.updates.length
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (session.updates[mid]!.at <= time) lo = mid + 1; else hi = mid }
     return lo - 1
   }, [time])
-  const doc = useMemo(() => replay.seek(session.updates[revision]?.at ?? 0), [replay, revision])
-  const language = (doc.getMap('meta').get('language') as Language | undefined) ?? session.language
+  const replayState = useMemo(() => replay.seekState(session.updates[revision]?.at ?? 0), [replay, revision])
+  const { doc, language, view: activeView } = replayState
+  const [view, setView] = useState<'editor' | 'canvas'>(() => activeView)
+  const lastAutoViewRef = useRef<'editor' | 'canvas'>(activeView)
+  useEffect(() => {
+    if (activeView !== lastAutoViewRef.current) {
+      lastAutoViewRef.current = activeView
+      setView(activeView)
+    }
+  }, [activeView])
   const actor = session.updates[revision]?.actor
   useEffect(() => () => replay.destroy(), [replay])
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
@@ -176,6 +187,7 @@ function Player() {
     }, 50)
     return () => clearInterval(timer)
   }, [playing, speed])
+  const showCode = view === 'editor' && language !== 'markdown'
   return <div className="playback-shell flex flex-col safe-x h-screen" style={{ height: '100dvh' }}>
     <header className="flex items-center justify-between border-b bg-background shrink-0 gap-1 h-9 px-1.5">
       <div className="flex items-center gap-1 min-w-0"><span className="font-medium truncate text-sm">{t('playback.exportTitle')}</span><span className="text-xs text-muted-foreground hidden sm:inline">{language}</span></div>
@@ -191,7 +203,7 @@ function Player() {
     </div>}
     <main className="relative flex-1 flex overflow-hidden min-w-0 min-h-0">
       <div className="flex-1 overflow-hidden min-w-0">
-        <div className={view === 'editor' && language !== 'markdown' ? 'h-full' : 'hidden'}><Code doc={doc} language={language} theme={theme} timestamp={revision} /></div>
+        <div className={showCode ? 'h-full' : 'hidden'}><Code doc={doc} language={language} theme={theme} timestamp={revision} visible={showCode} /></div>
         {view === 'canvas' ? <Canvas doc={doc} timestamp={revision} theme={theme} /> : language === 'markdown' ? <Markdown doc={doc} timestamp={revision} theme={theme} /> : null}
       </div>
       {notes && <aside className="absolute inset-y-0 right-0 z-10 w-[min(18rem,78vw)] sm:static sm:w-64 border-l bg-background flex flex-col"><div className="text-xs font-medium px-2 py-1.5 border-b">{t('playback.notes')}</div><div className="overflow-auto p-1.5">{session.notes.map((text, i) => <p className="whitespace-pre-wrap break-words text-sm border-b py-1.5" key={i}>{text}</p>)}</div></aside>}

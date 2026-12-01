@@ -154,11 +154,18 @@ export interface PlaybackUpdate {
   userId: string | null
 }
 
+export interface PlaybackLanguageChange {
+  timestamp: string
+  language: Language
+}
+
 export interface PlaybackData {
   updates: PlaybackUpdate[]
   startTime: string | null
   endTime: string | null
   duration: number
+  initialLanguage?: Language | null
+  languageChanges?: PlaybackLanguageChange[]
 }
 
 export interface DbStorageSize {

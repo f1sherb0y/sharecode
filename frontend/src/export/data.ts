@@ -107,12 +107,13 @@ function projector() {
     if ('fixedSegments' in e) out.fixedSegments = Array.isArray(e.fixedSegments) ? e.fixedSegments.map(s => ({ start: point(s.start), end: point(s.end), index: Number(s.index) })) : null
     return out
   }
-  return (source: Y.Doc, target: Y.Doc) => {
+  return (source: Y.Doc, target: Y.Doc, overrideLanguage?: Language | null) => {
     syncText(target.getText('codemirror'), source.getText('codemirror').toString())
     syncXml(source.getXmlFragment('prosemirror'), target.getXmlFragment('prosemirror'))
     const meta = target.getMap('meta'), originalMeta = source.getMap('meta')
-    const language = originalMeta.get('language')
-    if (typeof language === 'string' && languages.has(language)) mapSet(meta, 'language', language)
+    const sourceLanguage = originalMeta.get('language')
+    const resolvedLanguage = overrideLanguage ?? (typeof sourceLanguage === 'string' && languages.has(sourceLanguage) ? sourceLanguage : null)
+    if (resolvedLanguage) mapSet(meta, 'language', resolvedLanguage)
     else meta.delete('language')
     mapSet(meta, 'markdownInitialized', originalMeta.get('markdownInitialized') === true)
     const settings = source.getMap('canvas-settings')
@@ -145,19 +146,36 @@ export async function sanitizeSession(data: PlaybackData, language: Language, no
   const original = new Y.Doc(), clean = new Y.Doc()
   clean.clientID = 1
   const project = projector(), users = new Map<string, number>()
-  const session: SessionExport = { version: 1, language, users: 0, duration: 0, updates: [], notes: notes.map(n => n.text), images: {} }
+  const initialLanguage = data.initialLanguage && languages.has(data.initialLanguage) ? data.initialLanguage : language
+  const languageChanges = (data.languageChanges ?? [])
+    .map(change => ({ at: Date.parse(change.timestamp), language: change.language }))
+    .filter(change => Number.isFinite(change.at) && languages.has(change.language))
+    .sort((a, b) => a.at - b.at)
+  const session: SessionExport = { version: 1, language: initialLanguage, users: 0, duration: 0, updates: [], notes: notes.map(n => n.text), images: {} }
   const start = data.updates.length ? Date.parse(data.updates[0]!.timestamp) : 0
   let pending: Uint8Array | undefined
+  let langCursor = 0
+  let activeLanguage: Language | null = null
+  let lastSourceLanguage: unknown = undefined
   clean.on('update', update => { pending = update })
   try {
     for (let i = 0; i < data.updates.length; i++) {
       const update = data.updates[i]!
-      const at = Date.parse(update.timestamp) - start
+      const timestampMs = Date.parse(update.timestamp)
+      const at = timestampMs - start
       if (!Number.isFinite(at) || at < session.duration) throw new Error('Invalid session timeline')
       session.duration = at
+      while (langCursor < languageChanges.length && languageChanges[langCursor]!.at <= timestampMs) {
+        activeLanguage = languageChanges[langCursor++]!.language
+      }
       Y.applyUpdate(original, pako.ungzip(decodeBytes(update.update)))
+      const sourceLanguage = original.getMap('meta').get('language')
+      if (sourceLanguage !== lastSourceLanguage) {
+        lastSourceLanguage = sourceLanguage
+        if (typeof sourceLanguage === 'string' && languages.has(sourceLanguage)) activeLanguage = sourceLanguage as Language
+      }
       pending = undefined
-      clean.transact(() => project(original, clean))
+      clean.transact(() => project(original, clean, activeLanguage))
       await onDocument?.(clean)
       if (update.userId && !users.has(update.userId)) users.set(update.userId, users.size + 1)
       // Preserve event timing even when an event changed metadata only.

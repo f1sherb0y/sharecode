@@ -6,15 +6,14 @@ import * as Y from 'yjs'
 import type { HocuspocusProvider } from '@hocuspocus/provider'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import { Editor, editorViewCtx, editorViewOptionsCtx, rootCtx, serializerCtx } from '@milkdown/kit/core'
-import { commonmark } from '@milkdown/kit/preset/commonmark'
-import { gfm } from '@milkdown/kit/preset/gfm'
-import { clipboard } from '@milkdown/kit/plugin/clipboard'
-import { cursor } from '@milkdown/kit/plugin/cursor'
-import { trailing } from '@milkdown/kit/plugin/trailing'
-import { upload, uploadConfig, type Uploader } from '@milkdown/kit/plugin/upload'
-import { collab, collabServiceCtx } from '@milkdown/plugin-collab'
-import { Plugin, TextSelection } from '@milkdown/kit/prose/state'
 import {
+  commonmark,
+  headingIdGenerator,
+  syncHeadingIdPlugin,
+  syncListOrderPlugin,
+  orderedListSchema,
+  bulletListSchema,
+  listItemSchema,
   toggleStrongCommand,
   toggleEmphasisCommand,
   wrapInHeadingCommand,
@@ -24,6 +23,13 @@ import {
   toggleLinkCommand,
   insertImageCommand,
 } from '@milkdown/kit/preset/commonmark'
+import { gfm } from '@milkdown/kit/preset/gfm'
+import { clipboard } from '@milkdown/kit/plugin/clipboard'
+import { cursor } from '@milkdown/kit/plugin/cursor'
+import { trailing } from '@milkdown/kit/plugin/trailing'
+import { upload, uploadConfig, type Uploader } from '@milkdown/kit/plugin/upload'
+import { collab, collabServiceCtx } from '@milkdown/plugin-collab'
+import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
 import {
   toggleStrikethroughCommand,
   insertTableCommand,
@@ -79,6 +85,57 @@ interface MarkdownEditorProps {
 }
 
 const MERMAID_SNIPPET = '```mermaid\nflowchart TD\n    A[Start] --> B[End]\n```'
+
+// Upstream `syncHeadingIdPlugin` mutates `heading.attrs.id` inside `view.update`
+// via a re-entrant `setMeta('addToHistory', false)` transaction on every edit:
+// 1. Changing `attrs.id` fails `sameMarkup` in prosemirror-view, tearing down and
+//    recreating the <h1>-<h6> DOM element around IME commits (duplicating text).
+// 2. Running before `ySyncPlugin.view.update` clobbers `addToHistory = false` for
+//    the user's edit, dropping heading edits from Y.UndoManager.
+// Upstream `syncListOrderPlugin` likewise tags its appended renumbering
+// transaction `addToHistory: false`, dropping ordered-list edits from undo.
+const commonmarkPlugins = commonmark.filter(
+  (plugin) => plugin !== syncHeadingIdPlugin && plugin !== syncListOrderPlugin,
+)
+
+const keepListOrderPlugin = $prose((ctx) => new Plugin({
+  key: new PluginKey('MILKDOWN_KEEP_LIST_ORDER'),
+  appendTransaction: (transactions, _oldState, newState) => {
+    if (!newState.selection || transactions.some((tr) => tr.getMeta('addToHistory') === false || !tr.isGeneric)) {
+      return null
+    }
+    const orderedListType = orderedListSchema.type(ctx)
+    const bulletListType = bulletListSchema.type(ctx)
+    const listItemType = listItemSchema.type(ctx)
+    let tr = newState.tr
+    let changed = false
+    newState.doc.descendants((node, pos, parent, index) => {
+      if (node.type === bulletListType) {
+        const base = node.maybeChild(0)
+        if (base?.type === listItemType && base.attrs.listType === 'ordered') {
+          changed = true
+          tr.setNodeMarkup(pos, orderedListType, { spread: true })
+          node.descendants((child, childPos, _p, childIndex) => {
+            if (child.type === listItemType) {
+              const expected = `${childIndex + 1}.`
+              if (child.attrs.label !== expected) {
+                tr = tr.setNodeMarkup(childPos, undefined, { ...child.attrs, label: expected })
+              }
+            }
+            return false
+          })
+        }
+      } else if (node.type === listItemType && parent?.type === orderedListType) {
+        const expected = `${index + Number(parent.attrs.order ?? 1)}.`
+        if (node.attrs.listType !== 'ordered' || (parent.maybeChild(0) && node.attrs.label !== expected)) {
+          tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, listType: 'ordered', label: expected })
+          changed = true
+        }
+      }
+    })
+    return changed ? tr : null
+  },
+}))
 
 const compressedUploader: Uploader = async (files, schema) => {
   const images: File[] = []
@@ -184,8 +241,10 @@ function MarkdownEditorInner({
             }),
           }))
           ctx.update(uploadConfig.key, (prev) => ({ ...prev, uploader: compressedUploader }))
+          ctx.set(headingIdGenerator.key, () => '')
         })
-        .use(commonmark)
+        .use(commonmarkPlugins)
+        .use(keepListOrderPlugin)
         .use(gfm)
         .use(clipboard)
         .use(cursor)

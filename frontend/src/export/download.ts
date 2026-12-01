@@ -45,8 +45,9 @@ export async function createSessionHtml(room: Pick<Room, 'id' | 'language'>): Pr
   if (!template.includes('__SESSION_PAYLOAD__')) throw new Error('Invalid session player')
   const images = new Set<string>()
   let previousMarkdown = ''
+  const initialLanguage = history.initialLanguage ?? room.language
   const session = await sanitizeSession(history, room.language, notes, doc => {
-    if ((doc.getMap('meta').get('language') ?? room.language) === 'markdown' && !doc.getMap('meta').get('markdownInitialized')) {
+    if ((doc.getMap('meta').get('language') ?? initialLanguage) === 'markdown' && !doc.getMap('meta').get('markdownInitialized')) {
       const text = doc.getText('codemirror').toString()
       if (text !== previousMarkdown) { markdownImages(text, images); previousMarkdown = text }
     }

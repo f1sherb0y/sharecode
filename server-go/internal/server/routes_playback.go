@@ -4,10 +4,71 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
+
+type roomLanguageEventRow struct {
+	Action    string          `db:"action"`
+	CreatedAt time.Time       `db:"created_at"`
+	Details   json.RawMessage `db:"details"`
+}
+
+type playbackLanguageChange struct {
+	Timestamp time.Time
+	Language  string
+}
+
+func extractLanguageHistory(events []roomLanguageEventRow) (*string, []playbackLanguageChange) {
+	valid := func(v string) *string {
+		if !supportedLanguage(v) {
+			return nil
+		}
+		s := v
+		return &s
+	}
+	var initial *string
+	changes := make([]playbackLanguageChange, 0)
+	for _, event := range events {
+		switch event.Action {
+		case "room.created":
+			if initial != nil {
+				continue
+			}
+			var payload struct {
+				Language string `json:"language"`
+			}
+			if err := json.Unmarshal(event.Details, &payload); err == nil {
+				initial = valid(payload.Language)
+			}
+		case "room.updated":
+			var payload struct {
+				Language struct {
+					Before string `json:"before"`
+					After  string `json:"after"`
+				} `json:"language"`
+			}
+			if err := json.Unmarshal(event.Details, &payload); err != nil {
+				continue
+			}
+			before := valid(payload.Language.Before)
+			after := valid(payload.Language.After)
+			if initial == nil && before != nil {
+				initial = before
+			}
+			if after != nil && (before == nil || *before != *after) {
+				changes = append(changes, playbackLanguageChange{
+					Timestamp: event.CreatedAt,
+					Language:  *after,
+				})
+			}
+		}
+	}
+	return initial, changes
+}
 
 func init() {
 	registrars = append(registrars, registerPlaybackRoutes)
@@ -66,12 +127,37 @@ func (a *App) getPlaybackUpdates(w http.ResponseWriter, r *http.Request) error {
 		return dbError(err, "Failed to load playback updates")
 	}
 
+	languageEvents, err := queryAll[roomLanguageEventRow](ctx, a.DB, `
+        SELECT
+            action,
+            "createdAt" as created_at,
+            details
+        FROM "AuditEvent"
+        WHERE "roomId" = $1
+          AND success = true
+          AND action IN ('room.created', 'room.updated')
+        ORDER BY "createdAt" ASC, id ASC
+        `, roomID)
+	if err != nil {
+		return dbError(err, "Failed to load room language history")
+	}
+	initialLanguage, languageChanges := extractLanguageHistory(languageEvents)
+	languageChangesJSON := make([]map[string]any, 0, len(languageChanges))
+	for _, change := range languageChanges {
+		languageChangesJSON = append(languageChangesJSON, map[string]any{
+			"timestamp": isoString(change.Timestamp),
+			"language":  change.Language,
+		})
+	}
+
 	if len(updates) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"updates":   []any{},
-			"startTime": nil,
-			"endTime":   nil,
-			"duration":  0,
+			"updates":         []any{},
+			"startTime":       nil,
+			"endTime":         nil,
+			"duration":        0,
+			"initialLanguage": initialLanguage,
+			"languageChanges": languageChangesJSON,
 		})
 		return nil
 	}
@@ -96,10 +182,12 @@ func (a *App) getPlaybackUpdates(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"updates":   compressedUpdates,
-		"startTime": isoString(startTime),
-		"endTime":   isoString(endTime),
-		"duration":  duration,
+		"updates":         compressedUpdates,
+		"startTime":       isoString(startTime),
+		"endTime":         isoString(endTime),
+		"duration":        duration,
+		"initialLanguage": initialLanguage,
+		"languageChanges": languageChangesJSON,
 	})
 	return nil
 }
