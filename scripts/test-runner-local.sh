@@ -23,7 +23,8 @@ if (echo >"/dev/tcp/127.0.0.1/$api_port") >/dev/null 2>&1; then
 fi
 docker run -d --name "$container_name" -p "127.0.0.1:$pg_port:5432" \
   -e POSTGRES_USER=runner_test -e POSTGRES_PASSWORD=local_runner_test \
-  -e POSTGRES_DB=runner_test postgres:17-alpine >/dev/null
+  -e POSTGRES_DB=runner_test postgres:17-alpine \
+  -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 for i in {1..50}; do
   if docker exec "$container_name" pg_isready -h 127.0.0.1 -U runner_test >/dev/null; then break; fi
   sleep 0.2

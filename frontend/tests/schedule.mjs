@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { chromium, firefox, webkit } from 'playwright'
-import { createServer } from 'vite'
+import { startTestWeb } from './test-web.mjs'
 import { testPort } from './test-ports.mjs'
 const API = 'http://127.0.0.1:' + testPort(1)
 const password = 'LocalAudit#2026Strong'
@@ -414,8 +414,7 @@ console.log('PASS tours: once per account, unknown tours rejected')
 // sessions, look at one tech's week, and keep customers and their sessions in the
 // 场次 tab; techs read their own and open the room; phones get the list. The device
 // clock is set far from Shanghai on purpose.
-const web = await createServer({ server: { host: '127.0.0.1', port: testPort(2), strictPort: true, proxy: { '/api': { target: API, changeOrigin: true, ws: true } } }, define: { 'import.meta.env.VITE_API_URL': JSON.stringify(API), 'import.meta.env.VITE_WS_URL': JSON.stringify(API.replace('http', 'ws')) }, logLevel: 'error' })
-await web.listen()
+const web = await startTestWeb({ port: testPort(2), api: API, define: { 'import.meta.env.VITE_API_URL': JSON.stringify(API), 'import.meta.env.VITE_WS_URL': JSON.stringify(API.replace('http', 'ws')) } })
 const WEB = 'http://127.0.0.1:' + testPort(2)
 const openPage = async (browser, token, { mobile = false, lng = 'en' } = {}) => {
   const context = await browser.newContext({ viewport: { width: mobile ? 390 : 1440, height: mobile ? 844 : 900 }, deviceScaleFactor: mobile ? 3 : 1, hasTouch: mobile, timezoneId: 'America/Los_Angeles' })
@@ -462,6 +461,7 @@ const drag = async (page, from, to, steps = 8) => {
 }
 try {
   for (const [index, [engine, type]] of Object.entries({ chromium, firefox, webkit }).entries()) {
+    if (process.env.ENGINE && process.env.ENGINE !== engine) continue
     const browser = await type.launch()
     const uiDay = 20 + index * 2, day = at(uiDay, 0).slice(0, 10)
     const customerName = 'UI ' + engine

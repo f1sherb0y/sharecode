@@ -44,8 +44,11 @@ exe=''; [[ "${OS:-}" == Windows_NT ]] && exe=.exe
 export SHARECODE_SERVER_BIN="$log_dir/sharecode-server$exe"
 run_check server-build bash -c 'cd server-go && go build -o "$SHARECODE_SERVER_BIN" ./cmd/sharecode-server'
 run_check build bash -c 'cd frontend && VITE_API_URL="" VITE_WS_URL="" bun run build'
+# Serve the freshly built production bundle in suites that do not inject dev-only Vite plugins.
+export SHARECODE_TEST_DIST=1
 
-# The suites. Those with a server get a port block each (see tests/test-ports.mjs).
+# The suites, longest first (LPT) so slow browser suites do not straggle at the end.
+# Those with a server get a port block each (see tests/test-ports.mjs).
 names=()
 commands=()
 suite() { names+=("$1"); shift; commands+=("$(printf '%q ' "$@")"); }
@@ -56,24 +59,32 @@ server_suite() {
   suite "$name" env SHARECODE_TEST_PORT_BASE="$port_base" "$@"
   port_base=$((port_base + 10))
 }
-server_suite browser-sessions env -u ENGINE bash scripts/test-runner-local.sh tests/browser-sessions.mjs
-server_suite session-renewal bash scripts/test-runner-local.sh tests/session-renewal.mjs
-server_suite reconnect-recovery env -u ENGINE bash scripts/test-runner-local.sh tests/reconnect-recovery.mjs
-server_suite role-permissions bash scripts/test-runner-local.sh tests/role-permissions.mjs
-server_suite notes-permissions bash scripts/test-runner-local.sh tests/notes-permissions.mjs
-server_suite schedule bash scripts/test-runner-local.sh tests/schedule.mjs
-server_suite client-releases env -u ENGINE bash scripts/test-runner-local.sh tests/client-releases.mjs
-server_suite follow-permission env -u ENGINE bash scripts/test-runner-local.sh tests/follow-permission.mjs
-for engine in chromium firefox webkit; do
+for engine in firefox chromium webkit; do
   suite "workspace-$engine" env UI_BROWSER="$engine" bash -c 'cd frontend && node --test tests/workspace-ui.test.mjs'
 done
-suite sarasa-fonts env -u ENGINE bash -c 'cd frontend && node tests/sarasa-font.mjs'
+server_suite reconnect-recovery env -u ENGINE bash scripts/test-runner-local.sh tests/reconnect-recovery.mjs
+server_suite follow-permission env -u ENGINE bash scripts/test-runner-local.sh tests/follow-permission.mjs
+server_suite schedule env -u ENGINE bash scripts/test-runner-local.sh tests/schedule.mjs
+server_suite role-permissions env -u ENGINE bash scripts/test-runner-local.sh tests/role-permissions.mjs
+server_suite notes-permissions env -u ENGINE bash scripts/test-runner-local.sh tests/notes-permissions.mjs
+server_suite browser-sessions env -u ENGINE bash scripts/test-runner-local.sh tests/browser-sessions.mjs
+server_suite client-releases env -u ENGINE bash scripts/test-runner-local.sh tests/client-releases.mjs
+server_suite session-renewal bash scripts/test-runner-local.sh tests/session-renewal.mjs
 suite session-export env -u ENGINE -u SESSION_EXPORT_DEV bash scripts/test-session-export.sh
+suite sarasa-fonts env -u ENGINE bash -c 'cd frontend && node tests/sarasa-font.mjs'
 
 processors="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 4)"
-# Four at a time passed on a 24-thread, 16 GB machine; at eight the suites that
-# watch timing (reconnect-recovery, notes-permissions) failed under the load.
+# Cap parallelism by both CPU and available RAM (~3 GiB per concurrent browser suite)
+# so predeploy stays fast without pushing a busy workstation into swap.
 default_jobs=$((processors / 4)); ((default_jobs >= 1)) || default_jobs=1; ((default_jobs <= 4)) || default_jobs=4
+if [[ -r /proc/meminfo ]]; then
+  avail_kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+  if [[ -n "$avail_kb" ]]; then
+    mem_jobs=$((avail_kb / 3145728))
+    ((mem_jobs >= 1)) || mem_jobs=1
+    ((mem_jobs < default_jobs)) && default_jobs=$mem_jobs
+  fi
+fi
 jobs="${SHARECODE_PREDEPLOY_JOBS:-$default_jobs}"
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo 'SHARECODE_PREDEPLOY_JOBS must be a positive number.' >&2; exit 1; }
 printf 'Running %s suites, %s at a time…\n' "${#names[@]}" "$jobs"

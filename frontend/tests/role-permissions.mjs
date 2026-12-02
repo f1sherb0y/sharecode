@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import * as Y from 'yjs'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { chromium, firefox, webkit } from 'playwright'
-import { createServer } from 'vite'
+import { startTestWeb } from './test-web.mjs'
 import { testPort } from './test-ports.mjs'
 const API = 'http://127.0.0.1:' + testPort(1)
 const password = 'LocalAudit#2026Strong'
@@ -387,8 +387,7 @@ sql(`UPDATE "User" SET "usernameChangedAt" = NOW() - INTERVAL '8 days' WHERE use
 assert.equal((await request('/api/auth/username', 'PUT', { username: 'tech_peer' }, as('tech_peer'))).username, 'tech_peer')
 console.log('PASS usernames: once a week, unique whatever the case, trimmed, signing in by the new name')
 
-const web = await createServer({ server: { host: '127.0.0.1', port: testPort(2), strictPort: true, proxy: { '/api': { target: API, changeOrigin: true, ws: true } } }, define: { 'import.meta.env.VITE_API_URL': JSON.stringify(API), 'import.meta.env.VITE_WS_URL': JSON.stringify(API.replace('http', 'ws')) }, logLevel: 'error' })
-await web.listen()
+const web = await startTestWeb({ port: testPort(2), api: API, define: { 'import.meta.env.VITE_API_URL': JSON.stringify(API), 'import.meta.env.VITE_WS_URL': JSON.stringify(API.replace('http', 'ws')) } })
 const openPage = async (browser, token, { mobile = false, lng = 'en' } = {}) => {
   const context = await browser.newContext({ viewport: { width: mobile ? 390 : 1440, height: 900 }, deviceScaleFactor: mobile ? 3 : 1, hasTouch: mobile })
   await context.addInitScript(({ token, lng }) => { sessionStorage.setItem('sharecode-tab-auth', JSON.stringify({ state: { token }, version: 0 })); localStorage.setItem('i18nextLng', lng) }, { token, lng })
@@ -398,6 +397,7 @@ const openPage = async (browser, token, { mobile = false, lng = 'en' } = {}) => 
 }
 try {
   for (const [engine, type] of Object.entries({ chromium, firefox, webkit })) {
+    if (process.env.ENGINE && process.env.ENGINE !== engine) continue
     const browser = await type.launch()
     try {
       for (const mobile of [false, true]) {

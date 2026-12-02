@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import * as Y from 'yjs'
 import { chromium, firefox, webkit } from 'playwright'
-import { createServer } from 'vite'
+import { startTestWeb } from './test-web.mjs'
 import { testPort } from './test-ports.mjs'
 
 const API = 'http://127.0.0.1:' + testPort(1)
@@ -170,10 +170,10 @@ await share(uiRoom, true, 'writer')
 const uiGuest = await guest(uiRoom, false)
 await add(uiRoom, actors.owner.token, 'Visible note for every room reader')
 const artifacts = await mkdtemp(join(tmpdir(), 'sharecode-notes-'))
-const web = await createServer({ server: { host: '127.0.0.1', port: testPort(2), strictPort: true, proxy: { '/api': { target: API, changeOrigin: true, ws: true } } }, logLevel: 'error' })
-await web.listen()
+const web = await startTestWeb({ port: testPort(2), api: API })
 try {
   for (const [engine, type] of Object.entries({ chromium, firefox, webkit })) {
+    if (process.env.ENGINE && process.env.ENGINE !== engine) continue
     const browser = await type.launch()
     try {
       for (const actor of [actors.reader, actors.agent, actors.writer, uiGuest]) {

@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, firefox, webkit } from 'playwright'
-import { createServer } from 'vite'
+import { startTestWeb } from './test-web.mjs'
 import { testPort } from './test-ports.mjs'
 
 const API = 'http://127.0.0.1:' + testPort(1)
@@ -244,8 +244,7 @@ const setupName = 'ShareCode Client_0.4.0_x64-setup.exe'
 writeFileSync(join(fixtures, setupName), WINDOWS_030)
 writeFileSync(join(fixtures, `${setupName}.sig`), WINDOWS_030_SIG)
 
-const web = await createServer({ server: { host: '127.0.0.1', port: testPort(2), strictPort: true, proxy: { '/api': { target: API, changeOrigin: true, ws: true } } }, logLevel: 'error' })
-await web.listen()
+const web = await startTestWeb({ port: testPort(2), api: API })
 try {
   const browser = await chromium.launch()
   try {
@@ -303,6 +302,7 @@ try {
     { name: 'phone', type: webkit, path: '/login', userAgent: iphone, hidden: true },
   ]
   for (const item of cases) {
+    if (process.env.ENGINE && process.env.ENGINE !== item.type.name()) continue
     const browser = await item.type.launch()
     try {
       const context = await browser.newContext({ acceptDownloads: true, ...(item.userAgent ? { userAgent: item.userAgent } : {}) })
