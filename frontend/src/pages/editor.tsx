@@ -60,6 +60,7 @@ import {
 import { ShareLinkManager } from '@/components/features/share-link-manager'
 import { CodeRunnerPanel, type CodeRunnerPanelRef } from '@/components/features/code-runner-panel'
 import { EditorToolbar, EditorToolbarTarget } from '@/components/features/editor-toolbar'
+import { RoomWatermarkContext } from '@/components/features/room-watermark'
 import { RoomViewSwitch } from '@/components/features/room-view-switch'
 import { FontControls } from '@/components/features/font-controls'
 import { generateUserColor, cn, formatDateTime } from '@/lib/utils'
@@ -86,6 +87,7 @@ function parseRunnerPosition(value: string | null): 'bottom' | 'right' {
 
 export function EditorPage() {
   const toolbarTarget = useContext(EditorToolbarTarget)
+  const roomWatermark = useContext(RoomWatermarkContext)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const { t } = useTranslation()
@@ -653,8 +655,9 @@ export function EditorPage() {
         {/* Main Content */}
         <div className="relative z-0 flex flex-1 overflow-hidden min-w-0">
           <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-            <div className="relative z-0 flex-1 overflow-hidden">
-              {editorActivated && <div className={isCanvas ? 'hidden' : 'h-full w-full'}>
+            <div className="relative z-0 flex-1 overflow-hidden" data-room-view={view}>
+              {roomWatermark}
+              {editorActivated && <div className={isCanvas ? 'hidden' : 'relative z-[1] h-full w-full'}>
               {isMarkdown ? (
                 <Suspense
                   fallback={

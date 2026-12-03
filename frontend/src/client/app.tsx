@@ -12,6 +12,8 @@ import { ClientHome, type HomeNotice } from './home'
 import { loadSavedSession, rememberGuestSessions, restoreSavedSession } from './session'
 import { TitleBar } from './title-bar'
 import { EditorToolbarTarget } from '@/components/features/editor-toolbar'
+import { RoomWatermarkContext } from '@/components/features/room-watermark'
+import { ShortcutWatermark } from './shortcut-watermark'
 import { startUpdateChecks, useUpdateStore } from './updater'
 import { UpdateScreen } from './update-screen'
 import { useWindowPreferences } from './window'
@@ -115,6 +117,7 @@ function ClientShell() {
   const theme = useThemeStore((state) => state.theme)
   const textOpacity = useWindowPreferences((state) => state.textOpacity)
   const backgroundOpacity = useWindowPreferences((state) => state.backgroundOpacity)
+  const showShortcutWatermark = useWindowPreferences((state) => state.showShortcutWatermark)
   const [notice, setNotice] = useState<HomeNotice>(null)
   const ready = useSavedSessionRestore(setNotice)
   const title = useWindowTitle()
@@ -135,23 +138,25 @@ function ClientShell() {
 
   return (
     <EditorToolbarTarget.Provider value={toolbarTarget}>
-      <div className="client-shell">
-        <TitleBar title={title} toolbarRef={setToolbarTarget} />
-        <main className="client-content">
-          {ready ? (
-            <Suspense fallback={<Loading />}>
-              <Routes>
-                <Route path="/" element={<ClientHome notice={notice} />} />
-                <Route path="/s/:shareToken" element={<ShareRoute />} />
-                <Route path="/room/:roomId" element={<RoomRoute />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
-          ) : (
-            <Loading />
-          )}
-        </main>
-      </div>
+      <RoomWatermarkContext.Provider value={showShortcutWatermark ? <ShortcutWatermark /> : null}>
+        <div className="client-shell">
+          <TitleBar title={title} toolbarRef={setToolbarTarget} />
+          <main className="client-content">
+            {ready ? (
+              <Suspense fallback={<Loading />}>
+                <Routes>
+                  <Route path="/" element={<ClientHome notice={notice} />} />
+                  <Route path="/s/:shareToken" element={<ShareRoute />} />
+                  <Route path="/room/:roomId" element={<RoomRoute />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
+            ) : (
+              <Loading />
+            )}
+          </main>
+        </div>
+      </RoomWatermarkContext.Provider>
     </EditorToolbarTarget.Provider>
   )
 }

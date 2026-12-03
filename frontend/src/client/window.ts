@@ -51,10 +51,12 @@ interface WindowPreferences {
   pinned: boolean
   textOpacity: number
   backgroundOpacity: number
+  showShortcutWatermark: boolean
   setPinned: (pinned: boolean) => void
   setTextOpacity: (opacity: number) => void
   setBackgroundOpacity: (opacity: number) => void
   setOpacity: (text: number, background: number) => void
+  setShowShortcutWatermark: (show: boolean) => void
   /** One Alt+Shift+[ (-1) or ] (1) step of the background opacity. */
   stepOpacity: (direction: number) => void
 }
@@ -65,11 +67,13 @@ export const useWindowPreferences = create<WindowPreferences>()(
       pinned: false,
       textOpacity: DEFAULT_TEXT_OPACITY,
       backgroundOpacity: DEFAULT_BACKGROUND_OPACITY,
+      showShortcutWatermark: true,
       setPinned: (pinned) => set({ pinned }),
       setTextOpacity: (opacity) => set({ textOpacity: clamp(opacity, MIN_TEXT_OPACITY) }),
       setBackgroundOpacity: (opacity) => set({ backgroundOpacity: clamp(opacity, MIN_BACKGROUND_OPACITY) }),
       setOpacity: (text, background) =>
         set({ textOpacity: clamp(text, MIN_TEXT_OPACITY), backgroundOpacity: clamp(background, MIN_BACKGROUND_OPACITY) }),
+      setShowShortcutWatermark: (showShortcutWatermark) => set({ showShortcutWatermark }),
       stepOpacity: (direction) =>
         set(({ backgroundOpacity }) => ({
           backgroundOpacity: clamp(backgroundOpacity + direction * OPACITY_STEP, MIN_BACKGROUND_OPACITY),
@@ -83,14 +87,20 @@ export const useWindowPreferences = create<WindowPreferences>()(
           pinned: false,
           textOpacity: DEFAULT_TEXT_OPACITY,
           backgroundOpacity: DEFAULT_BACKGROUND_OPACITY,
-          ...((persisted ?? {}) as Partial<Pick<WindowPreferences, 'pinned' | 'textOpacity' | 'backgroundOpacity'>>),
+          showShortcutWatermark: true,
+          ...((persisted ?? {}) as Partial<Pick<WindowPreferences, 'pinned' | 'textOpacity' | 'backgroundOpacity' | 'showShortcutWatermark'>>),
         }
         // Upgrade the old stock appearance once, preserving custom slider settings.
         return saved.textOpacity === 1 && saved.backgroundOpacity === 1
           ? { ...saved, textOpacity: DEFAULT_TEXT_OPACITY, backgroundOpacity: DEFAULT_BACKGROUND_OPACITY }
           : saved
       },
-      partialize: (state) => ({ pinned: state.pinned, textOpacity: state.textOpacity, backgroundOpacity: state.backgroundOpacity }),
+      partialize: (state) => ({
+        pinned: state.pinned,
+        textOpacity: state.textOpacity,
+        backgroundOpacity: state.backgroundOpacity,
+        showShortcutWatermark: state.showShortcutWatermark,
+      }),
     }
   )
 )

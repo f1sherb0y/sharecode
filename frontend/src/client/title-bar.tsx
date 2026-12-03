@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { ScreenShare } from 'lucide-react'
 import { ScreenShareMenu } from './screen-share'
-import { Blend, Copy, EyeOff, Ghost, Maximize2, Minus, MonitorOff, MousePointer2, MousePointer2Off, Pin, Square, X } from 'lucide-react'
+import { Blend, Copy, EyeOff, Ghost, Keyboard, Maximize2, Minus, MonitorOff, MousePointer2, MousePointer2Off, Pin, Square, X } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ShareCodeLogo } from '@/components/share-code-logo'
 import { cn } from '@/lib/utils'
@@ -87,7 +87,17 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
   const { t } = useTranslation()
   const server = useConnectionStore((state) => state.server)
   const meetingPrivacy = useMeetingPrivacy()
-  const { pinned, setPinned, textOpacity, backgroundOpacity, setTextOpacity, setBackgroundOpacity, setOpacity } = useWindowPreferences()
+  const {
+    pinned,
+    setPinned,
+    textOpacity,
+    backgroundOpacity,
+    setTextOpacity,
+    setBackgroundOpacity,
+    setOpacity,
+    showShortcutWatermark,
+    setShowShortcutWatermark,
+  } = useWindowPreferences()
   const {
     clickThrough,
     ready,
@@ -276,6 +286,13 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
               disabled={!ready || busy}
               enabled={hideFromTaskbar}
               onToggle={() => setHideFromTaskbar(!hideFromTaskbar)}
+            />
+            <StealthRow
+              icon={<Keyboard className="h-3.5 w-3.5" />}
+              label={t('client.titleBar.shortcutWatermark')}
+              disabled={false}
+              enabled={showShortcutWatermark}
+              onToggle={() => setShowShortcutWatermark(!showShortcutWatermark)}
             />
             {supportsMeetingPrivacy && (
               <div className="border-t border-border pt-1" data-testid="meeting-privacy">

@@ -1204,6 +1204,7 @@
       "screenCaptureProtection": "共享屏幕时隐藏",
       "clickThrough": "鼠标键盘穿透",
       "hideFromTaskbar": "不在任务栏显示",
+      "shortcutWatermark": "房间快捷键背景",
       "on": "开",
       "off": "关",
       "minimize": "最小化",
@@ -1211,6 +1212,14 @@
       "restore": "还原",
       "close": "关闭",
       "hideFromDock": "程序坞隐藏"
+    },
+    "watermark": {
+      "hide": "隐藏 / 显示",
+      "clickThrough": "鼠标键盘穿透",
+      "pin": "窗口置顶",
+      "move": "移动窗口",
+      "opacity": "背景透明度",
+      "quit": "退出应用"
     },
     "updater": {
       "version": "v{{version}}",

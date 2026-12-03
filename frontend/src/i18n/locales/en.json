@@ -1205,6 +1205,7 @@
       "screenCaptureProtection": "Hide from screen sharing",
       "clickThrough": "Click-through",
       "hideFromTaskbar": "Hide from taskbar",
+      "shortcutWatermark": "Room shortcut guide",
       "on": "On",
       "off": "Off",
       "minimize": "Minimize",
@@ -1212,6 +1213,14 @@
       "restore": "Restore",
       "close": "Close",
       "hideFromDock": "Hide from Dock"
+    },
+    "watermark": {
+      "hide": "Hide / Show",
+      "clickThrough": "Click-through",
+      "pin": "Keep on top",
+      "move": "Move window",
+      "opacity": "Background opacity",
+      "quit": "Quit app"
     },
     "updater": {
       "version": "v{{version}}",

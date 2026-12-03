@@ -1035,3 +1035,43 @@ test('compact permission cards fit both steps and both languages without ordinar
     }
   }
 })
+
+test('room shortcut watermark shows faintly across editor and canvas by default and can be toggled off', async () => {
+  const { page, context, errors } = await open({ locale: 'zh' })
+  try {
+    await enterRoom(page)
+    const wm = page.getByTestId('client-shortcut-watermark')
+    await wm.waitFor()
+    const style = await wm.evaluate(node => {
+      const s = getComputedStyle(node)
+      return { pointerEvents: s.pointerEvents, opacity: Number(s.opacity), zIndex: Number(s.zIndex), rows: node.querySelectorAll('.client-room-watermark-row').length }
+    })
+    assert.equal(style.pointerEvents, 'none')
+    assert.ok(style.opacity > 0.05 && style.opacity <= 0.25, `expected faint opacity, got ${style.opacity}`)
+    assert.equal(style.zIndex, 0, 'behind editor text')
+    assert.equal(style.rows, 6)
+    await page.screenshot({ path: `.cache/client-chrome-${engine}/watermark-editor-light.png` })
+
+    await appearance(page, 'dark', 0.65)
+    await page.screenshot({ path: `.cache/client-chrome-${engine}/watermark-editor-dark.png` })
+
+    // Switch to Canvas view: watermark sits above canvas (z-index: 3) and remains faint & non-interactive.
+    await page.getByRole('button', { name: '画布', exact: true }).click()
+    await page.locator('[data-room-view="canvas"]').waitFor()
+    await page.locator('.excalidraw').waitFor()
+    const canvasZ = await wm.evaluate(node => Number(getComputedStyle(node).zIndex))
+    assert.equal(canvasZ, 3, 'above Excalidraw canvas, below Excalidraw UI')
+    await page.screenshot({ path: `.cache/client-chrome-${engine}/watermark-canvas-dark.png` })
+
+    // Toggle off in Ghost menu and confirm it stays off.
+    await page.getByRole('button', { name: '窗口设置', exact: true }).click()
+    const toggle = page.getByRole('button', { name: /房间快捷键背景/ })
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+    await toggle.click()
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+    assert.equal(await wm.count(), 0)
+    await toggle.click()
+    await wm.waitFor()
+    assert.deepEqual(errors, [])
+  } finally { await context.close() }
+})
