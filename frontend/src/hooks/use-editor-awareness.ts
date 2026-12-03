@@ -113,22 +113,64 @@ export function useEditorAwareness({
 
   // A reloaded presenter (or a reloaded follower restoring its follow) has a new
   // awareness client id: keep following the same account or guest by its id.
+  // If the same user reconnects before their old socket times out, or becomes
+  // active in another tab, hand off to their newly active client immediately.
   useEffect(() => {
     const awareness = provider?.awareness
     if (!awareness || followingUserId == null) return
-    const resolve = () => {
+    const pick = (changed?: { added: number[]; updated: number[]; removed: number[] }) => {
       const states = awareness.getStates()
-      if (followingClientId != null && states.get(followingClientId)?.user) return
-      for (const [clientId, state] of states) {
-        if (clientId !== awareness.clientID && (state.user as { id?: string } | undefined)?.id === followingUserId) {
-          setFollowingClientId(clientId)
-          return
+      const matches = (clientId: number) => {
+        if (clientId === awareness.clientID) return false
+        const state = states.get(clientId)
+        return (state?.user as { id?: string } | undefined)?.id === followingUserId
+      }
+      const currentAlive = followingClientId != null && matches(followingClientId)
+
+      if (changed) {
+        const activeCandidates = [...changed.added, ...changed.updated].filter(
+          (id) => id !== followingClientId && matches(id)
+        )
+        for (const id of activeCandidates) {
+          const state = states.get(id)
+          if (!currentAlive) {
+            setFollowingClientId(id)
+            return
+          }
+          const currentState = states.get(followingClientId!)
+          const currentFollowable = isFollowable(currentState)
+          const candidateFollowable = isFollowable(state)
+          const hasActivity = Boolean(state?.cursor || state?.canvas)
+          const newlyAdded = changed.added.includes(id)
+          if (
+            (candidateFollowable && !currentFollowable) ||
+            (candidateFollowable && (hasActivity || newlyAdded))
+          ) {
+            setFollowingClientId(id)
+            return
+          }
         }
       }
+
+      if (currentAlive) return
+
+      let bestId: number | null = null
+      let bestScore = -1
+      for (const [clientId, state] of states) {
+        if (!matches(clientId)) continue
+        const updatedAt = awareness.meta.get(clientId)?.lastUpdated ?? 0
+        const score = (isFollowable(state) ? 1e15 : 0) + updatedAt
+        if (score > bestScore) {
+          bestScore = score
+          bestId = clientId
+        }
+      }
+      if (bestId != null) setFollowingClientId(bestId)
     }
-    resolve()
-    awareness.on('change', resolve)
-    return () => awareness.off('change', resolve)
+    pick()
+    const onChange = (changes: { added: number[]; updated: number[]; removed: number[] }) => pick(changes)
+    awareness.on('change', onChange)
+    return () => awareness.off('change', onChange)
   }, [provider, followingUserId, followingClientId])
 
   // A follow outlives the presenter opting out, reloading or dropping offline:

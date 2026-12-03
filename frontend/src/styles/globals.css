@@ -338,6 +338,14 @@
     }
     .editor-statusbar-controls { width: 100%; }
     .editor-statusbar-controls > :first-child { margin-right: auto; }
+    .editor-statusbar-follow {
+      order: 2;
+      width: 100%;
+      flex: none;
+      justify-content: flex-start;
+      padding-block: 0.125rem;
+      border-top: 1px solid var(--color-border);
+    }
 
   }
 }

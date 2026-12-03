@@ -100,6 +100,13 @@ try {
       for (const page of pages) await openCode(page)
       for (const page of pages) assert.equal(await allowFollow(page).isChecked(), true, 'Allow follow defaults on')
       await follow(follower)
+      // The follow indicator lives in the status bar and never overlaps the editor.
+      const [editorBox, barBox] = await Promise.all([
+        follower.locator('.monaco-editor').boundingBox(),
+        followBar(follower).boundingBox(),
+      ])
+      assert.ok(await follower.locator('.editor-statusbar .follow-indicator').count() === 1, 'follow indicator must sit inside the status bar')
+      assert.ok(barBox.y >= editorBox.y + editorBox.height - 1, `follow indicator must not overlap the editor: ${JSON.stringify({ editorBox, barBox })}`)
       await presenter.evaluate(() => window.__followTest.editor.focus())
       await docKey(presenter, true)
       await follower.waitForFunction(() => window.__followTest.editor.getScrollTop() > 2000)
@@ -117,11 +124,15 @@ try {
       await docKey(presenter, false)
       await sleep(800)
       assert.ok(Math.abs(await monacoTop(follower) - 3000) < 5)
-      // Cross-view follow is blocked too.
+      // Cross-view follow is blocked too; the follower can switch views while
+      // paused without losing the follow, and returns when the presenter resumes.
       await presenter.getByRole('button', { name: 'Canvas', exact: true }).click()
       await presenter.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'canvas')
       await sleep(1000)
       assert.notEqual(new URL(follower.url()).searchParams.get('view'), 'canvas')
+      await follower.getByRole('button', { name: 'Canvas', exact: true }).click()
+      await follower.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'canvas')
+      await followBar(follower, 'blocked').waitFor()
       // The preference persists and can be re-enabled. The paused follow finds
       // the reloaded presenter again and resumes by itself.
       await openCode(presenter)
@@ -129,6 +140,7 @@ try {
       await waitFollowPaused(follower)
       await allowFollow(presenter).click()
       await followBar(follower).filter({ hasText: 'audit_admin' }).waitFor()
+      await follower.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'editor')
       assert.match((await menuItemText(follower)).text, /Following/)
       await presenter.evaluate(() => window.__followTest.editor.focus())
       await docKey(presenter, true)
@@ -137,6 +149,19 @@ try {
       await openCode(follower)
       await followBar(follower).filter({ hasText: 'audit_admin' }).waitFor()
       await follower.waitForFunction(() => window.__followTest.editor.getScrollTop() > 2000)
+      await docKey(presenter, false)
+      await follower.waitForFunction(() => window.__followTest.editor.getScrollTop() < 50)
+      // Multi-tab / fast-reconnect handoff: when the presenter opens a second
+      // tab while the old socket is still alive, activity in the new tab takes over.
+      const presenter2 = await presenter.context().newPage()
+      presenter2.setDefaultTimeout(20000)
+      try {
+        await openCode(presenter2)
+        await presenter2.evaluate(() => window.__followTest.editor.focus())
+        await docKey(presenter2, true)
+        await follower.waitForFunction(() => window.__followTest.editor.getScrollTop() > 2000)
+      } finally { await presenter2.close() }
+      await presenter.evaluate(() => window.__followTest.editor.focus())
       await docKey(presenter, false)
       await follower.waitForFunction(() => window.__followTest.editor.getScrollTop() < 50)
       // Only the follower ends a follow; an ended follow is not restored.
@@ -154,6 +179,12 @@ try {
         await page.waitForFunction(() => (document.querySelector('.ProseMirror')?.textContent ?? '').includes('line 300'))
       }
       await follow(follower)
+      // The follow indicator sits in the status bar below the Markdown editor.
+      const [mdBox, mdBarBox] = await Promise.all([
+        follower.locator('.md-editor-body').boundingBox(),
+        followBar(follower).boundingBox(),
+      ])
+      assert.ok(mdBarBox.y >= mdBox.y + mdBox.height - 1, `follow indicator must not overlap Markdown: ${JSON.stringify({ mdBox, mdBarBox })}`)
       // Clicking paragraphs moves the caret natively in every engine.
       await presenter.locator('.ProseMirror p').last().click()
       await follower.waitForFunction(() => document.querySelector('.md-editor-body').scrollTop > 1000)
@@ -167,8 +198,7 @@ try {
       assert.ok(Math.abs(await markdownTop(follower) - followedTop) < 5, 'blocked markdown presenter must not scroll the follower')
       await allowFollow(presenter).click()
       await followBar(follower).waitFor()
-      // Clicking the checkbox blurred the presenter, which clears their Markdown cursor.
-      await presenter.locator('.ProseMirror p').last().click()
+      // Toggling Allow follow does not steal Markdown focus, so the cursor stays intact and follower jumps immediately.
       await follower.waitForFunction(() => document.querySelector('.md-editor-body').scrollTop > 1000)
       console.log('PASS', engine, 'markdown room: follow, opt-out keeps follower in place, follow resumes')
 
@@ -179,6 +209,11 @@ try {
       }
       await follow(follower)
       await followBar(follower).waitFor()
+      const [canvasBox, canvasBarBox] = await Promise.all([
+        follower.locator('.excalidraw').boundingBox(),
+        followBar(follower).boundingBox(),
+      ])
+      assert.ok(canvasBarBox.y >= canvasBox.y + canvasBox.height - 1, `follow indicator must not overlap Canvas: ${JSON.stringify({ canvasBox, canvasBarBox })}`)
       assert.equal(await follower.locator('.follow-mode').count(), 0, 'native Excalidraw follow mode stays off')
       let zoom = await canvasZoom(follower)
       await presenter.getByRole('button', { name: 'Zoom in', exact: true }).click()

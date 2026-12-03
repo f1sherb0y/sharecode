@@ -106,8 +106,19 @@ export function useYjsProvider(documentName: string, token: string,
         recoveryDelay = Math.min(recoveryDelay * 2, 30_000)
       }
     }
+    const republishAwareness = () => {
+      const awareness = connection?.awareness
+      if (!active || revoked || !awareness || !connection?.isAuthenticated || !connection.synced) return
+      const local = awareness.getLocalState()
+      if (local !== null) awareness.setLocalState({ ...local })
+    }
     const resumeAuthentication = () => { void recoverAuthentication() }
-    const onVisible = () => { if (document.visibilityState === 'visible') resumeAuthentication() }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        resumeAuthentication()
+        republishAwareness()
+      }
+    }
     window.addEventListener('online', resumeAuthentication)
     document.addEventListener('visibilitychange', onVisible)
 
@@ -211,6 +222,7 @@ export function useYjsProvider(documentName: string, token: string,
             setSynced(state)
             if (state) {
               connection?.sendStateless(JSON.stringify({ type: 'presence', clientId: connection.awareness?.clientID ?? doc.clientID }))
+              republishAwareness()
               scheduleBarrier()
             }
           },
@@ -244,8 +256,18 @@ export function useYjsProvider(documentName: string, token: string,
                 setOnlineUsers(message.members as RemoteUser[])
               } else if (message.type === 'access-revoked') {
                 denyAccess('accessRevoked')
-              } else if (message.type === 'heartbeat' && ((dirty && connection?.authorizedScope === 'read-write') || roomPending || !supportsPersistence)) {
-                scheduleBarrier()
+              } else if (message.type === 'heartbeat') {
+                // Keep local awareness fresh on server heartbeats so backgrounded tabs
+                // (whose setInterval is throttled) are not timed out by peers after 30s.
+                const awareness = connection?.awareness
+                const local = awareness?.getLocalState()
+                if (awareness && local != null) {
+                  const last = awareness.meta.get(awareness.clientID)?.lastUpdated ?? 0
+                  if (Date.now() - last >= 12_000) awareness.setLocalState(local)
+                }
+                if ((dirty && connection?.authorizedScope === 'read-write') || roomPending || !supportsPersistence) {
+                  scheduleBarrier()
+                }
               } else if (message.type === 'persistence-status') {
                 supportsPersistence = message.protocol === 1
                 setProtocolReady(supportsPersistence)

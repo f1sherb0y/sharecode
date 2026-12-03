@@ -1,16 +1,41 @@
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import type { FollowStatus } from '@/lib/follow'
 
-/** One follow frame for code, Markdown and Canvas, so stopping works the same in every view. */
+/** Compact follow indicator rendered inside the editor status bar so it never overlaps code, Markdown or Canvas. */
 export function FollowIndicator({ status, name, onStop }: { status: FollowStatus; name: string; onStop: () => void }) {
   const { t } = useTranslation()
-  // Above Excalidraw's toolbars, below its modals (z-index 1000).
-  return <div data-follow-status={status} className={`follow-indicator pointer-events-none absolute inset-0 z-[999] flex items-end justify-center border-2 ${status === 'active' ? 'border-primary' : 'border-dashed border-muted-foreground/60'}`}>
-    <div role="status" className="pointer-events-auto mb-2 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-md bg-primary py-0.5 pl-2 pr-0.5 text-xs text-primary-foreground shadow-sm">
+  const active = status === 'active'
+  return (
+    <div
+      data-follow-status={status}
+      role="status"
+      aria-live="polite"
+      className={cn(
+        'follow-indicator inline-flex h-control-sm min-w-0 max-w-full items-center gap-1 rounded px-2 pr-0.5 text-xs leading-none',
+        active
+          ? 'bg-primary text-primary-foreground'
+          : 'border border-dashed border-muted-foreground/60 bg-secondary text-secondary-foreground'
+      )}
+    >
       <span className="truncate">{t(`editor.follow.${status}`, { name })}</span>
-      <Button variant="ghost" size="icon-sm" aria-label={t('editor.follow.stop')} title={t('editor.follow.stop')} className="hover:bg-primary-foreground/15 hover:text-primary-foreground" onClick={onStop}><X /></Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={t('editor.follow.stop')}
+        title={t('editor.follow.stop')}
+        className={cn(
+          'shrink-0 [&_svg]:size-3.5',
+          active
+            ? 'text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground'
+            : 'text-secondary-foreground hover:bg-accent'
+        )}
+        onClick={onStop}
+      >
+        <X />
+      </Button>
     </div>
-  </div>
+  )
 }

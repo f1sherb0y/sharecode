@@ -262,11 +262,15 @@ export function EditorPage() {
   const toggleFollow = useCallback((clientId: number, userId?: string | null) => {
     const awareness = provider?.awareness
     if (!awareness || clientId === awareness.clientID) return
-    if (clientId === followingClientId) { unfollow(); return }
     const state = awareness.getStates().get(clientId)
+    const resolvedUserId = (state?.user as { id?: string } | undefined)?.id ?? userId ?? null
+    if (clientId === followingClientId || (followingUserId != null && resolvedUserId === followingUserId)) {
+      unfollow()
+      return
+    }
     if (!isFollowable(state)) return
-    follow(clientId, (state?.user as { id?: string } | undefined)?.id ?? userId ?? null)
-  }, [provider, followingClientId, follow, unfollow])
+    follow(clientId, resolvedUserId)
+  }, [provider, followingClientId, followingUserId, follow, unfollow])
 
   const changeView = useCallback((nextView: 'editor' | 'canvas') => {
     if (!window.dispatchEvent(new Event('sharecode:flush', { cancelable: true }))) return false
@@ -336,9 +340,11 @@ export function EditorPage() {
 
   const followName = followTarget?.name || remoteUsers.find(user => user.clientId === followingClientId)?.username || t('canvas.anonymous')
 
-  // Switching views by hand leaves the presenter's view, so it ends the follow.
+  // Switching views by hand leaves an active presenter's view, so it ends an
+  // active follow. While paused ('away' or 'blocked'), the follower stays free
+  // to inspect either view without losing the follow.
   const handleViewChange = (next: 'editor' | 'canvas') => {
-    if (next === view || !changeView(next) || followingClientId == null) return
+    if (next === view || !changeView(next) || !followActive || followingClientId == null) return
     const [clientId, userId, name] = [followingClientId, followingUserId, followName]
     unfollow()
     toast(t('editor.follow.stopped', { name }), { action: { label: t('editor.follow.resume'), onClick: () => follow(clientId, userId) } })
@@ -668,7 +674,6 @@ export function EditorPage() {
               {isCanvas && ydoc && isSynced && <Suspense fallback={<div className="flex h-full items-center justify-center"><Spinner /></div>}>
                 <CanvasView key={ydoc.guid} doc={ydoc} canEdit={canEdit && canWrite} theme={theme} provider={provider} followClientId={followActive ? followingClientId : null} onFollowToggle={toggleFollow} onPending={setCanvasPending} />
               </Suspense>}
-              {followTarget && <FollowIndicator status={followTarget.status} name={followName} onStop={unfollow} />}
             </div>
 
             {visibleRunnerPosition === 'bottom' && !isMarkdown && !isCanvas && (
@@ -704,7 +709,7 @@ export function EditorPage() {
         </div>
 
         <footer className="editor-statusbar relative z-30 shrink-0 border-t bg-background px-1.5 text-xs text-muted-foreground safe-bottom">
-          <div className="flex min-w-0 items-center gap-1.5" role="status" aria-live="polite" aria-atomic="true">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5" role="status" aria-live="polite" aria-atomic="true">
             <span className={cn('flex items-center gap-1', !isConnected && 'text-destructive')}>
               {isConnected ? <Wifi className="h-3 w-3 text-success" /> : <WifiOff className="h-3 w-3" />}
               <span>{isConnected ? t('editor.status.connected') : t('editor.status.disconnected')}</span>
@@ -715,7 +720,12 @@ export function EditorPage() {
             </span>
             {!canEdit && <span className="hidden lg:inline">{t('share.editor.permissionView')}</span>}
           </div>
-          <div className="editor-statusbar-controls flex min-w-0 items-center justify-end gap-0 min-[401px]:gap-1">
+          {followTarget && (
+            <div className="editor-statusbar-follow flex min-w-0 flex-1 justify-center">
+              <FollowIndicator status={followTarget.status} name={followName} onStop={unfollow} />
+            </div>
+          )}
+          <div className="editor-statusbar-controls flex min-w-0 shrink-0 items-center justify-end gap-0 min-[401px]:gap-1">
             {canChangeLanguage ? (
               <Select disabled={!isConnected} value={effectiveRoom.language} onValueChange={(v) => onLanguageChange(v as Language)}>
                 <SelectTrigger
@@ -774,7 +784,10 @@ export function EditorPage() {
                 )}
 
                 {connectedUsers.map((u) => {
-                  const isFollowing = !u.isLocal && followingClientId === u.clientId
+                  const isFollowing = !u.isLocal && (
+                    followingClientId === u.clientId ||
+                    (followingUserId != null && u.id != null && followingUserId === u.id)
+                  )
                   const isBlocked = !u.isLocal && followBlocked.has(u.clientId)
                   return (
                     <DropdownMenuItem
@@ -800,7 +813,11 @@ export function EditorPage() {
             </DropdownMenu>
 
             {!isGuestMode && (
-              <label className="flex h-control-sm shrink-0 cursor-pointer items-center gap-1.5 px-1.5 select-none">
+              <label
+                className="flex h-control-sm shrink-0 cursor-pointer items-center gap-1.5 px-1.5 select-none"
+                onPointerDown={event => event.preventDefault()}
+                onMouseDown={event => event.preventDefault()}
+              >
                 <Checkbox
                   checked={allowFollow}
                   onCheckedChange={checked => setAllowFollow(checked === true)}
