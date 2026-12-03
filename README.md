@@ -528,7 +528,6 @@ sharecode/
 │   ├── internal/server/      # routes_*.go (REST), ws_*.go (sync), auth, permissions
 │   ├── migrations/           # SQL migrations (embedded)
 │   └── go.mod
-├── server-rs/                 # Previous Rust backend, kept for reference
 └── README.md
 ```
 

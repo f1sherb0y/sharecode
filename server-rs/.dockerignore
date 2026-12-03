@@ -1,7 +1,0 @@
-target
-**/*.rs.bk
-.env
-.env.*
-Dockerfile
-.git
-.gitignore

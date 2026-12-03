@@ -54,9 +54,6 @@ coverage/
 *.tmp
 .cache/
 
-# Rust build artifacts
-server-rs/target/
-
 # Docker data (development databases)
 data/
 

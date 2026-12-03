@@ -63,17 +63,9 @@ else
   createdb -h 127.0.0.1 -p 55439 sharecode_sync_test
 fi
 cd "$project_dir"
-# The Go server (server-go) is the one under test; SHARECODE_SERVER=rust runs the
-# same suite against the previous Rust server (server-rs) for comparison.
-if [[ "${SHARECODE_SERVER:-go}" == rust ]]; then
-  cargo test --manifest-path server-rs/Cargo.toml --offline
-  cargo build --manifest-path server-rs/Cargo.toml --offline
-  server_bin="$project_dir/server-rs/target/debug/sharecode-server"
-else
-  exe=''; [[ "${OS:-}" == Windows_NT ]] && exe=.exe
-  (cd server-go && go vet ./... && go test ./... && go build -o "$work_dir/sharecode-server$exe" ./cmd/sharecode-server)
-  server_bin="$work_dir/sharecode-server$exe"
-fi
+exe=''; [[ "${OS:-}" == Windows_NT ]] && exe=.exe
+(cd server-go && go vet ./... && go test ./... && go build -o "$work_dir/sharecode-server$exe" ./cmd/sharecode-server)
+server_bin="$work_dir/sharecode-server$exe"
 # Tests that start a server of their own (restarts, the inactivity sweep) use the same binary.
 export SHARECODE_SERVER_BIN="$server_bin"
 env DATABASE_URL="postgresql://${USER}@127.0.0.1:55439/sharecode_sync_test" \

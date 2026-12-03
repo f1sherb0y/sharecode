@@ -5,7 +5,7 @@
 # disk images or permissions: run the command on a Mac for those (BUILD.md).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-template="$here/../../server-rs/src/routes/client_install"
+template="$here/../../server-go/internal/server/client_install"
 MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$here:/harness:ro" -v "$template:/template:ro" \
   alpine:3.20 sh -c 'apk add -q zsh >/dev/null && zsh -n /template/install.zsh && sh /harness/macos-scenarios.sh'

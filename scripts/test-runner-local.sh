@@ -30,15 +30,9 @@ for i in {1..50}; do
   sleep 0.2
 done
 cd "$project_dir"
-# The Go server (server-go) is the one under test; SHARECODE_SERVER=rust runs the
-# same suite against the previous Rust server (server-rs) for comparison.
 if [[ -n "${SHARECODE_SERVER_BIN:-}" && -x "$SHARECODE_SERVER_BIN" ]]; then
   # Built and tested once by the caller (scripts/predeploy.sh).
   server_bin="$SHARECODE_SERVER_BIN"
-elif [[ "${SHARECODE_SERVER:-go}" == rust ]]; then
-  cargo test --manifest-path server-rs/Cargo.toml --offline
-  cargo build --manifest-path server-rs/Cargo.toml --offline
-  server_bin="$project_dir/server-rs/target/debug/sharecode-server"
 else
   exe=''; [[ "${OS:-}" == Windows_NT ]] && exe=.exe
   (cd server-go && go vet ./... && go test ./... && go build -o "$work_dir/sharecode-server$exe" ./cmd/sharecode-server)

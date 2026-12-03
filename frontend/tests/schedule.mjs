@@ -339,8 +339,8 @@ const pastRoom = (await request(`/api/appointments/${pastSession.id}/room`, 'POS
 sql(`UPDATE "Room" SET "updatedAt" = NOW() - INTERVAL '7 hours' WHERE id IN (${literal(idle.id)}, ${literal(pastRoom.id)})`)
 const ended = roomId => sql(`SELECT "isEnded" FROM "Room" WHERE id = ${literal(roomId)}`) === 't'
 // fileURLToPath, not .pathname: on Windows a URL path reads /D:/… (the .exe is found anyway).
-// The scripts name the server under test; the default is the Rust debug build.
-const sweeper = spawn(process.env.SHARECODE_SERVER_BIN || fileURLToPath(new URL('../../server-rs/target/debug/sharecode-server', import.meta.url)), [], {
+// The scripts name the server under test via SHARECODE_SERVER_BIN.
+const sweeper = spawn(process.env.SHARECODE_SERVER_BIN || fileURLToPath(new URL('../../server-go/sharecode-server', import.meta.url)), [], {
   stdio: 'ignore',
   env: { ...process.env, DATABASE_URL: 'postgresql://runner_test:local_runner_test@127.0.0.1:' + testPort(0) + '/runner_test', BIND_ADDRESS: '127.0.0.1', PORT: String(testPort(3)),
     JWT_SECRET: 'local-runner-test-key-not-production', ADMIN_USERNAME: 'audit_admin', ADMIN_PASSWORD: password, ADMIN_EMAIL: 'audit@example.invalid',
