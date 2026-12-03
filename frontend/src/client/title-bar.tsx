@@ -55,7 +55,7 @@ function StealthRow({
 }: {
   icon: React.ReactNode
   label: string
-  description: string
+  description?: string
   enabled: boolean
   disabled: boolean
   onToggle: () => void
@@ -73,7 +73,7 @@ function StealthRow({
       <span className="client-stealth-icon">{icon}</span>
       <span className="min-w-0 flex-1 text-left">
         <span className="block text-xs font-medium">{label}</span>
-        <span className="block text-[11px] leading-tight text-muted-foreground">{description}</span>
+        {description && <span className="block text-[11px] leading-tight text-muted-foreground">{description}</span>}
       </span>
       <span className="client-stealth-switch" data-active={enabled} aria-hidden="true">
         <span className="client-stealth-knob" />
@@ -237,7 +237,7 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
           aria-pressed={clickThrough}
           onClick={() => setClickThrough(!clickThrough)}
           aria-label={clickThrough ? t('client.titleBar.disableClickThrough') : t('client.titleBar.enableClickThrough')}
-          title={`${clickThrough ? t('client.titleBar.disableClickThrough') : t('client.titleBar.enableClickThrough')} (Alt+Shift+F)`}
+          title={clickThrough ? t('client.titleBar.disableClickThrough') : t('client.titleBar.enableClickThrough')}
         >
           {clickThrough ? <MousePointer2Off className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
         </button>
@@ -259,7 +259,6 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
             <StealthRow
               icon={<EyeOff className="h-3.5 w-3.5" />}
               label={t('client.titleBar.screenCaptureProtection')}
-              description={isMacOSClient ? t('client.titleBar.screenCaptureProtectionMacHint') : t('client.titleBar.screenCaptureProtectionHint')}
               disabled={!ready || busy}
               enabled={screenCaptureProtection}
               onToggle={() => setScreenCaptureProtection(!screenCaptureProtection)}
@@ -267,7 +266,6 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
             <StealthRow
               icon={<MousePointer2Off className="h-3.5 w-3.5" />}
               label={t('client.titleBar.clickThrough')}
-              description={isMacOSClient ? t('client.hotkey.clickThroughHint') : t('client.titleBar.clickThroughHint')}
               disabled={!ready || busy || cannotEnableClickThrough}
               enabled={clickThrough}
               onToggle={() => setClickThrough(!clickThrough)}
@@ -275,7 +273,6 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
             <StealthRow
               icon={<MonitorOff className="h-3.5 w-3.5" />}
               label={isMacOSClient ? t('client.titleBar.hideFromDock') : t('client.titleBar.hideFromTaskbar')}
-              description={isMacOSClient ? t('client.titleBar.hideFromDockHint') : t('client.titleBar.hideFromTaskbarHint')}
               disabled={!ready || busy}
               enabled={hideFromTaskbar}
               onToggle={() => setHideFromTaskbar(!hideFromTaskbar)}
@@ -285,43 +282,41 @@ export function TitleBar({ title, toolbarRef }: { title: string; toolbarRef?: Re
                 <StealthRow
                   icon={<MonitorOff className="h-3.5 w-3.5" />}
                   label={t('client.meetingPrivacy.label')}
-                  description={t('client.meetingPrivacy.hint')}
                   disabled={meetingPrivacy.busy}
                   enabled={meetingPrivacy.enabled}
                   onToggle={() => void meetingPrivacy.setEnabled(!meetingPrivacy.enabled)}
                 />
-                <p className="px-1 text-[11px] leading-tight text-muted-foreground" role="status">
-                  {meetingPrivacy.busy
-                    ? t('client.meetingPrivacy.applying')
-                    : t(`client.meetingPrivacy.${meetingPrivacy.status?.state ?? 'disabled'}`, {
-                        windows: meetingPrivacy.status?.protectedWindows ?? 0,
-                        taskbar: meetingPrivacy.status?.hiddenTaskbarWindows ?? 0,
-                      })}
-                </p>
+                {(meetingPrivacy.busy || meetingPrivacy.enabled) && (
+                  <p className="px-1 text-[11px] leading-tight text-muted-foreground" role="status">
+                    {meetingPrivacy.busy
+                      ? t('client.meetingPrivacy.applying')
+                      : t(`client.meetingPrivacy.${meetingPrivacy.status?.state ?? 'waiting'}`, {
+                          windows: meetingPrivacy.status?.protectedWindows ?? 0,
+                          taskbar: meetingPrivacy.status?.hiddenTaskbarWindows ?? 0,
+                        })}
+                  </p>
+                )}
                 {meetingPrivacy.error && <p role="alert" className="px-1 text-[11px] text-destructive">{meetingPrivacy.error}</p>}
               </div>
             )}
             <p className="px-1 pt-0.5 text-[11px] leading-tight text-muted-foreground">
               {t('client.titleBar.stealthShortcut')}
             </p>
-            {!isMacOSClient && (
-              <p className="client-hotkey-status px-1 text-[11px] leading-tight" data-state={hotkeyStatus?.nativeListener ? 'native' : hotkeyStatus?.globalShortcut ? 'fallback' : 'error'}>
-                {hotkeyStatus?.nativeListener
-                  ? t('client.titleBar.hotkeyNative')
-                  : hotkeyStatus?.globalShortcut
-                    ? t('client.titleBar.hotkeyFallback')
-                    : hotkeyStatus?.permissionRequired
-                      ? t('client.titleBar.hotkeyPermission')
-                      : hotkeyStatus?.error ?? t('client.titleBar.hotkeyUnavailable')}
+            {!isMacOSClient && hotkeyStatus && !hotkeyStatus.nativeListener && (
+              <p className="client-hotkey-status px-1 text-[11px] leading-tight" data-state={hotkeyStatus.globalShortcut ? 'fallback' : 'error'}>
+                {hotkeyStatus.globalShortcut
+                  ? t('client.titleBar.hotkeyFallback')
+                  : hotkeyStatus.permissionRequired
+                    ? t('client.titleBar.hotkeyPermission')
+                    : hotkeyStatus.error ?? t('client.titleBar.hotkeyUnavailable')}
               </p>
             )}
             {isMacOSClient && (
-              <section aria-label={t('client.hotkey.title')} className="space-y-2 border-t border-border px-1 py-2">
+              <section aria-label={t('client.hotkey.title')} className="space-y-1.5 border-t border-border px-1 py-1.5">
                 <p role="status" data-testid="hotkey-status" className="text-xs font-medium">
                   {t(`client.hotkey.${hotkey.phase === 'listening' && !hotkey.ready ? 'recovering' : hotkey.phase}`)}
                 </p>
-                <p className="text-[11px] leading-tight text-muted-foreground">{t('client.hotkey.hint')}</p>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {hotkey.phase === 'permissionRequired' && (
                     <button type="button" disabled={hotkey.busy} className="rounded border px-2 py-1 text-xs"
                       onClick={() => void hotkey.run('request_client_hotkey_permission')}>

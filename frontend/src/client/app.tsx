@@ -93,7 +93,11 @@ function useSavedSessionRestore(setNotice: (notice: HomeNotice) => void): boolea
       // keeps the spinner up until the destination renders (no flash of the start screen).
       startTransition(() => {
         if (result === 'restored' && room) {
-          navigateRef.current(`/room/${room.id}`, { replace: true })
+          let viewQuery = ''
+          try {
+            if (localStorage.getItem(`sharecode-client-room-view:${room.id}`) === 'canvas') viewQuery = '?view=canvas'
+          } catch { /* default editor view */ }
+          navigateRef.current(`/room/${room.id}${viewQuery}`, { replace: true })
         } else {
           setNotice(result === 'expired' ? 'expired' : 'unreachable')
           navigateRef.current('/', { replace: true })

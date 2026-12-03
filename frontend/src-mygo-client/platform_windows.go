@@ -19,14 +19,16 @@ const showWhenReady = true
 func platformWindowOptions(*mygo.WindowOptions) {}
 
 type windowsClient struct {
-	desktop   *Desktop
-	native    *nativewin.Window
-	monitor   *nativewin.MeetingMonitor
-	featureMu sync.Mutex
+	desktop     *Desktop
+	native      *nativewin.Window
+	monitor     *nativewin.MeetingMonitor
+	featureMu   sync.Mutex
+	saver       *placementSaver
+	readyToSave bool
 }
 
 func attachPlatform(d *Desktop, w *mygo.Window) (platformClient, error) {
-	p := &windowsClient{desktop: d}
+	p := &windowsClient{desktop: d, saver: newPlacementSaver()}
 	var err error
 	p.native, err = nativewin.Attach(w.NativeHandle(), nativewin.Options{
 		Dispatch: mygo.RunOnMain, OnShortcut: p.shortcut,
@@ -37,8 +39,17 @@ func attachPlatform(d *Desktop, w *mygo.Window) (platformClient, error) {
 				d.emit("sharecode:hotkey-status", p.native.HotkeyStatus())
 			}
 		},
-		OnStealthChange:  func(state nativewin.StealthState) { d.emit("sharecode:stealth-state", state) },
-		OnHotkeyStatus:   func(status nativewin.HotkeyStatus) { d.emit("sharecode:hotkey-status", status) },
+		OnStealthChange: func(state nativewin.StealthState) { d.emit("sharecode:stealth-state", state) },
+		OnHotkeyStatus:  func(status nativewin.HotkeyStatus) { d.emit("sharecode:hotkey-status", status) },
+		OnPlacementChange: func(pl nativewin.Placement, immediate bool) {
+			if !p.readyToSave {
+				return
+			}
+			p.saver.schedule(WindowPlacement{
+				X: pl.X, Y: pl.Y, Width: pl.Width, Height: pl.Height,
+				Maximized: pl.Maximized, Hidden: pl.Hidden,
+			}, immediate)
+		},
 		SetTaskbarHidden: func(hidden bool) error { w.SetSkipTaskbar(hidden); return nil },
 	})
 	if err != nil {
@@ -148,8 +159,47 @@ func (p *windowsClient) backgroundClose() error {
 	return err
 }
 func (p *windowsClient) close() {
+	if p.readyToSave && p.native != nil {
+		if pl, ok := p.native.Placement(); ok {
+			p.saver.schedule(WindowPlacement{
+				X: pl.X, Y: pl.Y, Width: pl.Width, Height: pl.Height,
+				Maximized: pl.Maximized, Hidden: pl.Hidden,
+			}, true)
+		}
+	}
+	p.saver.flush()
 	if err := p.native.Close(); err != nil {
 		log.Printf("Native window cleanup: %v", err)
+	}
+}
+
+func (p *windowsClient) applySavedPlacement(saved WindowPlacement) {
+	if p.native == nil || !saved.valid() {
+		return
+	}
+	_ = p.native.ApplyPlacement(nativewin.Placement{
+		X: saved.X, Y: saved.Y, Width: saved.Width, Height: saved.Height,
+		Maximized: saved.Maximized, Hidden: saved.Hidden,
+	})
+}
+
+func (p *windowsClient) showInitial(recovered bool, hasSaved bool, saved WindowPlacement) {
+	if p.native == nil {
+		return
+	}
+	if recovered && hasSaved {
+		p.native.ShowRecovered(saved.Maximized, saved.Hidden)
+	} else if hasSaved && saved.Maximized {
+		p.native.ShowNormal(true)
+	} else {
+		p.native.ShowNormal(false)
+	}
+	p.readyToSave = true
+	if pl, ok := p.native.Placement(); ok {
+		p.saver.schedule(WindowPlacement{
+			X: pl.X, Y: pl.Y, Width: pl.Width, Height: pl.Height,
+			Maximized: pl.Maximized, Hidden: pl.Hidden,
+		}, false)
 	}
 }
 func (p *windowsClient) shortcut(action nativewin.Action) {

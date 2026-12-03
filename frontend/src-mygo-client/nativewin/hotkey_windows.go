@@ -19,8 +19,11 @@ type keyboardEvent struct {
 // The hook thread beats on a timer; a listener silent for listenerDeadline is
 // treated as dead and click-through is switched off.
 const (
-	heartbeatMillis  = 30
-	listenerDeadline = 2 * time.Second
+	heartbeatMillis    = 30
+	listenerDeadline   = 2 * time.Second
+	idleRehookInterval = 3 * time.Second
+	fgRehookDelay1     = 250 * time.Millisecond
+	fgRehookDelay2     = 1000 * time.Millisecond
 )
 
 type shortcutEvent struct {
@@ -48,22 +51,48 @@ type hotkeys struct {
 
 var hookOwner atomic.Pointer[hotkeys]
 var keyboardCallback = windows.NewCallback(keyboardProc)
+var fgEventCallback = windows.NewCallback(fgEventProc)
 var keyboardState keyState // dedicated locked hook thread only
 var keyboardSeen keyTimes  // dedicated locked hook thread only
+var rehookPending [2]time.Time // dedicated locked hook thread only
 func keyboardProc(code, wp uintptr, lp unsafe.Pointer) uintptr {
 	if int32(code) >= 0 && (wp == wmKeyDown || wp == wmKeyUp || wp == wmSysKeyDown || wp == wmSysKeyUp) && lp != nil {
 		e := (*keyboardEvent)(lp)
 		if e.VK < uint32(len(keyboardSeen)) {
 			keyboardSeen[e.VK] = time.Now()
 		}
-		if keyboardState.update(e.VK, e.Scan, e.Flags&llkhfExtended != 0, e.Flags&llkhfUp != 0) {
+		trigger, absorb := keyboardState.updateChord(e.VK, e.Scan, e.Flags&llkhfExtended != 0, e.Flags&llkhfUp != 0)
+		if trigger {
 			if h := hookOwner.Load(); h != nil {
 				h.queue(actionFor(e.VK))
 			}
 		}
+		if absorb {
+			return 1
+		}
 	}
 	r, _, _ := callNextHook.Call(0, code, wp, uintptr(lp))
 	return r
+}
+func fgEventProc(_, event, hwnd, _, _, _, _ uintptr) uintptr {
+	if event != eventSystemForeground || hwnd == 0 {
+		return 0
+	}
+	var pid uint32
+	getWindowThread.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == windows.GetCurrentProcessId() {
+		return 0
+	}
+	now := time.Now()
+	// Fullscreen and remote-desktop apps (e.g. VMware, RDP) often install their
+	// own swallowing WH_KEYBOARD_LL hook shortly after taking the foreground.
+	// Schedule two staggered re-hooks so ours returns to the head of the LIFO chain.
+	rehookPending[0] = now.Add(fgRehookDelay1)
+	rehookPending[1] = now.Add(fgRehookDelay2)
+	if h := hookOwner.Load(); h != nil && h.owner != nil {
+		h.owner.pokeZOrderCheck()
+	}
+	return 0
 }
 func (h *hotkeys) fresh(now time.Time) bool {
 	elapsed := now.Sub(h.started)
@@ -242,12 +271,29 @@ func (h *hotkeys) run(ready chan<- error) {
 	var msg winMessage
 	peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0)
 	keyboardState, keyboardSeen = keyState{}, keyTimes{}
+	rehookPending = [2]time.Time{}
 	hook, _, e := setWindowsHook.Call(whKeyboardLL, keyboardCallback, 0, 0)
 	if err := apiError("SetWindowsHookEx", hook, e); err != nil {
 		ready <- err
 		return
 	}
 	defer func() { unhookWindowsHook.Call(hook) }()
+	fgHook, _, _ := setWinEventHook.Call(eventSystemForeground, eventSystemForeground, 0, fgEventCallback, 0, 0, wineventOutOfContext)
+	if fgHook != 0 {
+		defer unhookWinEvent.Call(fgHook)
+	}
+	reinstallHook := func() bool {
+		// Install the replacement before removing the old handle so a transient
+		// failure never leaves the listener without a hook. Both calls run on the
+		// single locked hook thread while GetMessage is not dispatching callbacks.
+		next, _, _ := setWindowsHook.Call(whKeyboardLL, keyboardCallback, 0, 0)
+		if next == 0 {
+			return false
+		}
+		unhookWindowsHook.Call(hook)
+		hook = next
+		return true
+	}
 	timer, _, e := setTimer.Call(0, 0, heartbeatMillis, 0)
 	if err := apiError("SetTimer", timer, e); err != nil {
 		ready <- err
@@ -267,7 +313,8 @@ func (h *hotkeys) run(ready chan<- error) {
 		}
 	}()
 	h.reconcile(false)
-	h.heartbeat(time.Now())
+	lastRehook := time.Now()
+	h.heartbeat(lastRehook)
 	ready <- nil
 	for {
 		r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -281,15 +328,40 @@ func (h *hotkeys) run(ready chan<- error) {
 			// after a measured pump gap, without generating or swallowing any input.
 			if gap {
 				h.invalidate()
-				unhookWindowsHook.Call(hook)
-				hook, _, e = setWindowsHook.Call(whKeyboardLL, keyboardCallback, 0, 0)
-				if hook == 0 {
-					break
+				if !reinstallHook() {
+					unhookWindowsHook.Call(hook)
+					hook, _, e = setWindowsHook.Call(whKeyboardLL, keyboardCallback, 0, 0)
+					if hook == 0 {
+						break
+					}
+				}
+				lastRehook = now
+				rehookPending = [2]time.Time{}
+			} else if !keyboardState.anyDown() {
+				due := now.Sub(lastRehook) >= idleRehookInterval
+				for i := range rehookPending {
+					if !rehookPending[i].IsZero() && !now.Before(rehookPending[i]) {
+						rehookPending[i] = time.Time{}
+						due = true
+					}
+				}
+				if due && reinstallHook() {
+					lastRehook = now
 				}
 			}
 			wasHealthy := h.heartbeat(now)
 			h.reconcile(wasHealthy && !gap)
-		} else if msg.Message != wmHotKey {
+		} else if msg.Message == wmHotKey {
+			// Normally the low-level hook has already handled and absorbed this chord.
+			// Keep WM_HOTKEY as a fallback when the hook did not observe the key
+			// recently (for instance after a brief timeout eviction or UIPI edge case).
+			if id := int(msg.WParam); id >= 1 && id <= len(chordKeys) {
+				vk := chordKeys[id-1]
+				if !keyboardSeen.fresh(time.Now(), vk) {
+					h.queue(actionFor(vk))
+				}
+			}
+		} else {
 			translateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 			dispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
 		}

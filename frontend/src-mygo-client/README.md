@@ -42,13 +42,35 @@ downloaded update): in the user's folders a process without administrator
 rights could replace those files and have them run elevated. The Go tests run
 test binaries without that manifest and never ask.
 
-`RegisterHotKey` is called for the same chords only so that Windows absorbs
-them; its `WM_HOTKEY` is ignored. Besides the hook, a poll of the keyboard
-every 30 ms catches a chord the hook missed (Windows removes a hook that
-answers too slowly). The hook is called before Windows updates what the poll
-reads, so for 100 ms after a hook event the poll leaves that key alone:
-otherwise it erased the key-down and acted on the held key a second time, and
-a toggle switched and switched back.
+`RegisterHotKey` is called for the same chords so Windows absorbs them and
+provides a fallback if the hook ever misses a key; the low-level hook itself
+also absorbs matched chord key-downs (never modifiers or key-ups) so they do
+not leak into VMware/RDP guests. On foreground changes (staggered 250 ms and
+1 s) and every 3 s while idle, the hook thread atomically replaces its
+`WH_KEYBOARD_LL` handle so it stays ahead of swallowing hooks installed later
+(such as VMware fullscreen or remote desktop clients) and recovers from silent
+timeout eviction. Besides the hook, a poll of the keyboard every 30 ms catches
+a chord the hook missed. The hook is called before Windows updates what the
+poll reads, so for 100 ms after a hook event the poll leaves that key alone
+(and keeps hook-absorbed chord keys latched until key-up or modifier release):
+otherwise it erased the key-down and acted on the held key a second time, and a
+toggle switched and switched back.
+
+**Fullscreen always-on-top (`uiAccess` + Z-order guard).** During an elevated
+install under Program Files, `installer.iss` runs the temporary helper
+`cmd/uiaccess-setup` to upgrade the installed executable's manifest to
+`uiAccess="true"` on a staging copy, sign it with a fresh ephemeral per-machine
+Code Signing certificate (EKU `1.3.6.1.5.5.7.3.3` only, `cA=false`), install
+only the public certificate into `LocalMachine\Root` and `TrustedPublisher`,
+permanently delete the private key container, and verify with `WinVerifyTrust`
+before swapping the binary in. This places pinned windows in `ZBID_UIACCESS`
+above all `ZBID_DESKTOP` fullscreen `WS_EX_TOPMOST` apps (such as VMware
+fullscreen) with zero Z-order fighting. If certificate installation is blocked
+by policy or the app runs outside Program Files, it cleanly keeps the standard
+`requireAdministrator` (`uiAccess="false"`) binary, where `nativewin`'s Z-order
+guard (`EVENT_SYSTEM_FOREGROUND` + 500 ms `GW_HWNDPREV` check) still keeps a
+pinned window above fullscreen topmost apps without stealing focus. Uninstalling
+removes the per-machine public certificate from both stores.
 
 On macOS:
 
@@ -84,6 +106,7 @@ and MyGo's limit; the Tauri client ran on 10.15).
 | `nativemac/native`, `nativemac/build-native.sh` | The dylib: the Tauri client's Swift (capture, virtual display, pinning, guide placement) and `ClientWindow.swift`, which replaces its Rust around the window |
 | `internal/updates` | Reads the update feed, verifies downloads, starts the installer (Windows) or replaces the app bundle (macOS) |
 | `cmd/require-admin` | Windows: adds `requireAdministrator` to the built executable's manifest |
+| `cmd/uiaccess-setup` | Windows installer helper (ephemeral): enables `uiAccess="true"` under Program Files with an ephemeral per-machine Code Signing cert (private key deleted immediately) |
 | `packaging` | The Inno Setup installer for Windows and its test; the macOS entitlements |
 | `assets` | The embedded frontend (`assets/web`, copied in by the build) |
 
@@ -111,6 +134,18 @@ signature against the client's key, then run the installer with
 that started it, asks for nothing and starts the client again. The page locks the gate
 (`set_client_update_locked`) when it finds an update; while it is locked the host
 refuses click-through and meeting filtering.
+
+**Crash recovery watchdog & state restoration.** On Windows, launching the
+client starts a detached headless watchdog (`--watchdog`, no window or
+WebView2) that waits on the main process handle. On normal quit (`Alt+Shift+Q`,
+closing the window, installer updates/uninstalls), the client signals a named
+stop event and waits for the watchdog to exit so the executable is never
+locked. If the client crashes unexpectedly, the watchdog relaunches it with
+`--recovered` via `ShellExecuteEx` (preserving `uiAccess="true"` without a UAC
+prompt) after a short backoff (2 s first, capped at 5 restarts per 60 s).
+Window bounds, maximized state and hidden state (`window-state.json`), saved
+room session, Follow target, active Editor/Canvas view, pinning, opacity,
+stealth switches and meeting privacy are all restored without stealing focus.
 
 **Installer.** `packaging/installer.iss` (Inno Setup 6; MyGo's own installer is
 per user and leaves WebView2 alone, which is why the build skips it). It asks

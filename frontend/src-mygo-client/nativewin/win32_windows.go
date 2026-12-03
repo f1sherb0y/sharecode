@@ -22,10 +22,13 @@ var (
 	isWindowVisible     = user32.NewProc("IsWindowVisible")
 	showWindow          = user32.NewProc("ShowWindow")
 	getWindowRect       = user32.NewProc("GetWindowRect")
+	getWindowPlacement  = user32.NewProc("GetWindowPlacement")
 	isIconic            = user32.NewProc("IsIconic")
+	isZoomed            = user32.NewProc("IsZoomed")
 	getDPI              = user32.NewProc("GetDpiForWindow")
 	getWindowThread     = user32.NewProc("GetWindowThreadProcessId")
 	getWindow           = user32.NewProc("GetWindow")
+	getClassName        = user32.NewProc("GetClassNameW")
 	enumWindows         = user32.NewProc("EnumWindows")
 	enumMonitors        = user32.NewProc("EnumDisplayMonitors")
 	getMonitorInfo      = user32.NewProc("GetMonitorInfoW")
@@ -41,6 +44,7 @@ var (
 	getMessage          = user32.NewProc("GetMessageW")
 	translateMessage    = user32.NewProc("TranslateMessage")
 	dispatchMessage     = user32.NewProc("DispatchMessageW")
+	postMessage         = user32.NewProc("PostMessageW")
 	postThreadMessage   = user32.NewProc("PostThreadMessageW")
 	registerHotKey      = user32.NewProc("RegisterHotKey")
 	unregisterHotKey    = user32.NewProc("UnregisterHotKey")
@@ -71,8 +75,11 @@ const (
 	swpFrameChanged = 0x20
 
 	swHide           = 0
+	swShowMaximized  = 3
 	swShowNoActivate = 4
+	swShow           = 5
 
+	wmSize          = 0x0005
 	wmQuit          = 0x0012
 	wmMouseActivate = 0x0021
 	wmStyleChanging = 0x007c
@@ -83,11 +90,14 @@ const (
 	wmSysKeyDown    = 0x0104
 	wmSysKeyUp      = 0x0105
 	wmTimer         = 0x0113
+	wmExitSizeMove  = 0x0232
 	wmHotKey        = 0x0312
+	wmApp           = 0x8000
 
 	maNoActivate = 3
 	lwaAlpha     = 2
 	pmRemove     = 1
+	gwHwndPrev   = 3
 	gwOwner      = 4
 
 	wdaExcludeFromCapture uint32 = 0x11
@@ -98,8 +108,10 @@ const (
 	modAlt        = 0x1
 	modShift      = 0x4
 
-	eventObjectCreate = 0x8000
-	eventObjectHide   = 0x8003
+	eventSystemForeground = 0x0003
+	eventObjectCreate     = 0x8000
+	eventObjectHide       = 0x8003
+	wineventOutOfContext  = 0x0000
 
 	coinitApartmentThreaded = 2
 	clsctxInprocServer      = 1
@@ -112,6 +124,15 @@ const (
 )
 
 type rect struct{ Left, Top, Right, Bottom int32 }
+
+type winPlacement struct {
+	Length           uint32
+	Flags            uint32
+	ShowCmd          uint32
+	MinPosition      struct{ X, Y int32 }
+	MaxPosition      struct{ X, Y int32 }
+	NormalPosition   rect
+}
 
 type monitorInfo struct {
 	Size          uint32

@@ -140,3 +140,51 @@ func TestPollDoesNotOverrideAFreshHookEvent(t *testing.T) {
 		t.Fatal("a key-up the hook missed was never cleared")
 	}
 }
+
+func TestAbsorbedChordDoesNotDoubleTriggerOnPoll(t *testing.T) {
+	now := time.Unix(2000, 0)
+	var seen keyTimes
+	s := keyState{}
+
+	// Press Alt+Shift+H; hook absorbs H down so GetAsyncKeyState never sees H down.
+	s.updateChord(vkLAlt, 0, false, false)
+	seen[vkLAlt] = now
+	s.updateChord(vkLShift, 0, false, false)
+	seen[vkLShift] = now
+	trigger, absorb := s.updateChord(vkH, 0, false, false)
+	seen[vkH] = now
+	if !trigger || !absorb {
+		t.Fatalf("expected trigger=true absorb=true, got trigger=%v absorb=%v", trigger, absorb)
+	}
+	// Modifiers themselves are never absorbed.
+	if _, modAbsorb := s.updateChord(vkLAlt, 0, false, false); modAbsorb {
+		t.Fatal("modifier key-down must not be absorbed")
+	}
+
+	// Well past hookGrace (300ms), GetAsyncKeyState sees Alt+Shift held and H up.
+	// Reconcile must keep H latched so OS autorepeat does not toggle a second time.
+	polled := keyState{altLeft: true, shiftLeft: true}
+	if missed := s.reconcile(polled, &seen, now.Add(300*time.Millisecond)); len(missed) != 0 {
+		t.Fatalf("unexpected missed keys: %v", missed)
+	}
+	if !s.down[vkH] || !s.absorbed[vkH] {
+		t.Fatal("absorbed key latch was erased before key-up")
+	}
+	// Autorepeat H down while held: still absorbed, must NOT re-trigger.
+	trigger, absorb = s.updateChord(vkH, 0, false, false)
+	if trigger || !absorb {
+		t.Fatalf("held non-arrow autorepeat: trigger=%v absorb=%v", trigger, absorb)
+	}
+	// Key-up of H is never absorbed and clears the latch.
+	trigger, absorb = s.updateChord(vkH, 0, false, true)
+	if trigger || absorb || s.down[vkH] || s.absorbed[vkH] {
+		t.Fatalf("key-up state wrong: trigger=%v absorb=%v down=%v absorbed=%v", trigger, absorb, s.down[vkH], s.absorbed[vkH])
+	}
+	// If key-up was somehow lost, releasing modifiers also clears the absorbed latch.
+	s.updateChord(vkF, 0, false, false)
+	seen[vkF] = now.Add(400 * time.Millisecond)
+	s.reconcile(keyState{}, &seen, now.Add(600*time.Millisecond))
+	if s.down[vkF] || s.absorbed[vkF] || s.anyDown() {
+		t.Fatal("absorbed latch survived modifier release")
+	}
+}

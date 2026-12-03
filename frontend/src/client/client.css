@@ -250,6 +250,13 @@ body ::-webkit-scrollbar-button { display: none; }
 .client-content .monaco-editor .margin {
   background-color: transparent;
 }
+/* Suppress Monaco's current-line outline box, which otherwise stands out brightly in transparent mode. */
+.client-content .monaco-editor .view-overlays .current-line,
+.client-content .monaco-editor .view-overlays .current-line-exact,
+.client-content .monaco-editor .margin-view-overlays .current-line {
+  border: none !important;
+  background-color: transparent !important;
+}
 
 /* Sticky scroll is see-through too. The code scrolling under it is clipped at its lower edge
    instead of being covered (lib/monaco-sticky-scroll.ts measures it; the gutter moves with

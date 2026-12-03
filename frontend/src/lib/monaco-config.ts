@@ -40,6 +40,8 @@ export const createMonacoEditorOptions = ({
   minimap: { enabled: false },
   // The runner owns the pane divider; Monaco's ruler border sits before the scrollbar.
   overviewRulerBorder: false,
+  // Monaco's default current-line border draws a bright white box in light/transparent mode.
+  renderLineHighlight: 'none',
   selectionHighlight: false,
   occurrencesHighlight: 'off',
   wordWrap: 'on',

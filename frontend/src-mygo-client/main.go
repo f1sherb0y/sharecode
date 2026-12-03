@@ -30,6 +30,7 @@ type Desktop struct {
 	view     *clientview.View
 	platform platformClient
 	updates  updater
+	watchdog *watchdogHandle
 	// The mandatory-update gate. The page locks it once it finds an update; while
 	// locked, the window stays interactive and click-through and meeting
 	// filtering are refused.
@@ -65,7 +66,18 @@ type updateGate interface{ gateChanged(locked bool) }
 // A platform where opening the app again goes through its own checks.
 type reopener interface{ reopen() }
 
+// A platform that persists and restores exact window bounds, maximized state
+// and crash-recovered visibility without stealing foreground focus.
+type placementRestorer interface {
+	applySavedPlacement(saved WindowPlacement)
+	showInitial(recovered bool, hasSaved bool, saved WindowPlacement)
+}
+
 func main() {
+	if maybeRunWatchdog() {
+		return
+	}
+	suppressCrashDialogs()
 	mygo.App.SetName(applicationName)
 	mygo.App.SetVersion(applicationVersion)
 	mygo.App.SetMenu(nil)
@@ -94,6 +106,7 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	desktop.watchdog = startWatchdog()
 	mygo.App.OnSecondInstance(func([]string, string) {
 		mygo.RunOnMain(func() {
 			if again, ok := desktop.platform.(reopener); ok {
@@ -142,7 +155,16 @@ func (d *Desktop) open(frontend fs.FS) error {
 	if _, err := fs.Stat(frontend, "client.html"); err != nil {
 		return errors.New("The customer frontend is not built: run build-windows.ps1 or build-macos.sh")
 	}
-	width, height := initialSize(mygo.Screen.PrimaryDisplay().WorkArea)
+	workArea := mygo.Screen.PrimaryDisplay().WorkArea
+	width, height := initialSize(workArea)
+	savedPlacement, hasSavedPlacement := loadWindowPlacement()
+	if hasSavedPlacement {
+		if workArea.Width > 0 && workArea.Height > 0 {
+			savedPlacement = clampPlacement(savedPlacement, int32(workArea.X), int32(workArea.Y), int32(workArea.X+workArea.Width), int32(workArea.Y+workArea.Height))
+		}
+		width, height = int(savedPlacement.Width), int(savedPlacement.Height)
+	}
+	recovered := hasFlag(os.Args[1:], "--recovered")
 	options := mygo.WindowOptions{
 		Title: "ShareCode", URL: "tauri://localhost/client.html", Width: width, Height: height,
 		MinWidth: minWindowWidth, MinHeight: minWindowHeight, Hidden: true, Frameless: true, CornerRadius: 10,
@@ -158,6 +180,9 @@ func (d *Desktop) open(frontend fs.FS) error {
 	d.platform, err = attachPlatform(d, w)
 	if err != nil {
 		log.Printf("Native client: %v", err)
+	}
+	if restorer, ok := d.platform.(placementRestorer); ok && hasSavedPlacement {
+		restorer.applySavedPlacement(savedPlacement)
 	}
 	// A reloaded page starts over, like a launch: interactive, no update found yet.
 	view.Page().OnDidNavigate(func(string) {
@@ -175,7 +200,18 @@ func (d *Desktop) open(frontend fs.FS) error {
 	})
 	// Without its native side the client is still a window to join from.
 	if showWhenReady || d.platform == nil {
-		view.Page().OnDOMReady(w.Show)
+		shownOnce := false
+		view.Page().OnDOMReady(func() {
+			if shownOnce {
+				return
+			}
+			shownOnce = true
+			if restorer, ok := d.platform.(placementRestorer); ok {
+				restorer.showInitial(recovered, hasSavedPlacement, savedPlacement)
+			} else {
+				w.Show()
+			}
+		})
 	}
 	w.OnClose(func(event *mygo.CloseEvent) {
 		if !d.shutdownReady.Load() {
@@ -214,6 +250,7 @@ func (d *Desktop) beginShutdownWith(quit func()) {
 				log.Printf("Shutdown: %v", err)
 			}
 		}
+		d.watchdog.stopAndWait()
 		d.shutdownReady.Store(true)
 		quit()
 	}()

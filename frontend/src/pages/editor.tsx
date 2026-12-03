@@ -1,4 +1,5 @@
 import { loadCanvasView, loadMarkdownEditor, prepareEditorView } from '@/lib/editor-loaders'
+import { isDesktopClient } from '@/client/host'
 import { LANGUAGES } from '@/types'
 import { translateError } from '@/i18n/errors'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useContext, lazy, Suspense } from 'react'
@@ -279,6 +280,13 @@ export function EditorPage() {
   }, [setSearchParams])
 
   useEffect(() => { provider?.awareness?.setLocalStateField('view', view) }, [provider, view])
+  useEffect(() => {
+    if (!isDesktopClient || !roomId) return
+    try {
+      if (view === 'canvas') localStorage.setItem(`sharecode-client-room-view:${roomId}`, 'canvas')
+      else localStorage.removeItem(`sharecode-client-room-view:${roomId}`)
+    } catch { /* View still works without web storage. */ }
+  }, [roomId, view])
 
   // Opting out is enforced by followers: their follow pauses and they keep control.
   // Guests cannot opt out (the toggle is hidden), so a preference stored by an

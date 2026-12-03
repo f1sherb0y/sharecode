@@ -62,16 +62,20 @@ chinesesimplified.WebViewFailure=无法安装或更新 WebView2，请检查网�
 
 [Files]
 Source: "{#SC_BINARY}"; DestDir: "{app}"; DestName: "{#SC_EXE}"; Flags: ignoreversion
+#ifdef SC_UIACCESS_HELPER
+Source: "{#SC_UIACCESS_HELPER}"; DestName: "uiaccess-setup.exe"; Flags: dontcopy
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#SC_NAME}"; Filename: "{app}\{#SC_EXE}"
 
 [Run]
 ; The wizard's last page offers to start the client; a silent install starts
-; it when asked to. Both start it from this elevated process, without a
-; second UAC prompt.
-Filename: "{app}\{#SC_EXE}"; Description: "{cm:LaunchProgram,{#SC_NAME}}"; Flags: nowait postinstall skipifsilent runascurrentuser
-Filename: "{app}\{#SC_EXE}"; Flags: nowait; Check: LaunchSilently
+; it when asked to. shellexec routes launch through ShellExecuteEx/AppInfo so
+; a uiAccess="true" executable starts with its ZBID_UIACCESS token without a
+; second UAC prompt (while still working normally when uiAccess="false").
+Filename: "{app}\{#SC_EXE}"; Description: "{cm:LaunchProgram,{#SC_NAME}}"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\{#SC_EXE}"; Flags: nowait shellexec; Check: LaunchSilently
 
 [UninstallDelete]
 ; What the client keeps beside itself: the meeting helpers it unpacks and the
@@ -88,6 +92,9 @@ const
   CloseMessage = $10; { WM_CLOSE }
   QueryLimitedInformation = $1000;
   Synchronize = $100000;
+  CertStoreProvSystemW = 10;
+  CertSystemStoreLocalMachine = $00020000;
+  CertNameSimpleDisplayType = 4;
 
 function FindWindowEx(Parent, After: HWND; ClassName: String; Title: UINT_PTR): HWND;
   external 'FindWindowExW@user32.dll stdcall';
@@ -101,6 +108,16 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+function CertOpenStore(StoreProvider: UINT_PTR; EncodingType: DWORD; CryptProv: THandle; Flags: DWORD; Para: String): THandle;
+  external 'CertOpenStore@crypt32.dll stdcall';
+function CertCloseStore(Store: THandle; Flags: DWORD): BOOL;
+  external 'CertCloseStore@crypt32.dll stdcall';
+function CertEnumCertificatesInStore(Store: THandle; PrevCert: THandle): THandle;
+  external 'CertEnumCertificatesInStore@crypt32.dll stdcall';
+function CertGetNameString(Cert: THandle; NameType: DWORD; Flags: DWORD; TypePara: UINT_PTR; Name: String; NameLen: DWORD): DWORD;
+  external 'CertGetNameStringW@crypt32.dll stdcall';
+function CertDeleteCertificateFromStore(Cert: THandle): BOOL;
+  external 'CertDeleteCertificateFromStore@crypt32.dll stdcall';
 
 function Silent: Boolean;
 begin
@@ -262,4 +279,77 @@ begin
   Result := Failure = '';
   if not Result then
     SuppressibleMsgBox(Failure, mbError, MB_OK, IDOK);
+end;
+
+procedure EnableUIAccess;
+var
+  ExitCode: Integer;
+  Args: String;
+begin
+#ifdef SC_UIACCESS_HELPER
+  if not IsAdminInstallMode then
+    Exit;
+  try
+    ExtractTemporaryFile('uiaccess-setup.exe');
+  except
+    Log('UIAccess helper extract skipped: ' + GetExceptionMessage);
+    Exit;
+  end;
+  Args := Format('enable -file "%s" -id "%s"', [ExpandConstant('{app}\{#SC_EXE}'), '{#SC_ID}']);
+  if Exec(ExpandConstant('{tmp}\uiaccess-setup.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Log(Format('UIAccess setup finished with exit code %d (0 = enabled, non-zero = kept standard admin binary)', [ExitCode]))
+  else
+    Log('UIAccess setup did not start: ' + SysErrorMessage(ExitCode));
+#endif
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    EnableUIAccess;
+end;
+
+procedure RemoveUIAccessCertsFromStore(const StoreName, TargetCN: String);
+var
+  Store, Cur: THandle;
+  NameBuf: String;
+  NameLen: DWORD;
+  Removed: Boolean;
+begin
+  Store := CertOpenStore(CertStoreProvSystemW, 0, 0, CertSystemStoreLocalMachine, StoreName);
+  if Store = 0 then
+    Exit;
+  try
+    repeat
+      Removed := False;
+      Cur := CertEnumCertificatesInStore(Store, 0);
+      while Cur <> 0 do
+      begin
+        NameBuf := StringOfChar(#0, 256);
+        NameLen := CertGetNameString(Cur, CertNameSimpleDisplayType, 0, 0, NameBuf, 256);
+        if (NameLen > 1) and (CompareText(Copy(NameBuf, 1, NameLen - 1), TargetCN) = 0) then
+        begin
+          { CertDeleteCertificateFromStore deletes and frees Cur; restart loop. }
+          CertDeleteCertificateFromStore(Cur);
+          Removed := True;
+          Break;
+        end;
+        Cur := CertEnumCertificatesInStore(Store, Cur);
+      end;
+    until not Removed;
+  finally
+    CertCloseStore(Store, 0);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  TargetCN: String;
+begin
+  if (CurUninstallStep = usPostUninstall) and IsAdminInstallMode then
+  begin
+    TargetCN := 'ShareCode Local UIAccess ({#SC_ID})';
+    RemoveUIAccessCertsFromStore('Root', TargetCN);
+    RemoveUIAccessCertsFromStore('TrustedPublisher', TargetCN);
+  end;
 end;

@@ -3,15 +3,18 @@ import type { RemoteUser } from '@/types'
 import * as Y from 'yjs'
 import { toModelOffset } from '@/lib/monaco-binding'
 import { isFollowable, type FollowStatus } from '@/lib/follow'
+import { isDesktopClient } from '@/client/host'
 import type * as Monaco from 'monaco-editor'
 import type { HocuspocusProvider } from '@hocuspocus/provider'
 
-// Per tab, like the session itself: a reload keeps following the same person.
+// Per tab in browsers; localStorage in the single-window desktop client so
+// crash-restarts resume following the same presenter automatically.
 const savedFollowKey = (roomId: string) => `sharecode-follow:${roomId}`
+const followStorage = () => (isDesktopClient ? localStorage : sessionStorage)
 function readSavedFollow(roomId: string | undefined): { userId: string; name: string } | null {
   if (!roomId) return null
   try {
-    const saved = JSON.parse(sessionStorage.getItem(savedFollowKey(roomId)) ?? 'null')
+    const saved = JSON.parse(followStorage().getItem(savedFollowKey(roomId)) ?? 'null')
     return typeof saved?.userId === 'string' ? { userId: saved.userId, name: typeof saved.name === 'string' ? saved.name : '' } : null
   } catch {
     return null
@@ -199,8 +202,9 @@ export function useEditorAwareness({
   useEffect(() => {
     if (!roomId) return
     try {
-      if (followingUserId == null) sessionStorage.removeItem(savedFollowKey(roomId))
-      else sessionStorage.setItem(savedFollowKey(roomId), JSON.stringify({ userId: followingUserId, name: followName }))
+      const storage = followStorage()
+      if (followingUserId == null) storage.removeItem(savedFollowKey(roomId))
+      else storage.setItem(savedFollowKey(roomId), JSON.stringify({ userId: followingUserId, name: followName }))
     } catch { /* Following still works for this page without web storage. */ }
   }, [roomId, followingUserId, followName])
 

@@ -16,6 +16,14 @@ const subclassID = 0x53434d47 // "SCMG"
 // The step of one arrow-key chord, in pixels at 96 DPI.
 const moveStep = 60
 
+// Z-order guard message and timer for pinned windows (fallback when running
+// without uiAccess, and zero-cost no-op when already in ZBID_UIACCESS).
+const (
+	wmZOrderCheck     = wmApp + 0x53
+	zorderTimerID     = 0x53435a4f // "SCZO"
+	zorderCheckMillis = 500
+)
+
 var (
 	attached         sync.Map // HWND -> *Window
 	subclassCallback uintptr
@@ -77,6 +85,7 @@ func Attach(hwnd uintptr, options Options) (*Window, error) {
 		w.Close()
 		return nil, err
 	}
+	w.syncZOrderTimer()
 	return w, nil
 }
 
@@ -113,8 +122,24 @@ func windowProc(hwnd, msg, wparam uintptr, lparam unsafe.Pointer, _, _ uintptr) 
 			if w.desired.ClickThrough {
 				return maNoActivate
 			}
+		case wmExitSizeMove:
+			w.emitPlacement(false)
+		case wmSize:
+			// Capture maximize/restore transitions without saving minimized rects.
+			if wparam != 1 { // SIZE_MINIMIZED
+				w.emitPlacement(false)
+			}
+		case wmZOrderCheck:
+			w.ensureTopmost()
+			return 0
+		case wmTimer:
+			if wparam == zorderTimerID {
+				w.ensureTopmost()
+				return 0
+			}
 		case wmNCDestroy:
 			w.closed.Store(true)
+			killTimer.Call(hwnd, zorderTimerID)
 			if w.hooks != nil {
 				w.hooks.stop()
 			}
@@ -255,7 +280,79 @@ func (w *Window) SetPinned(pinned bool) error {
 	if err != nil {
 		w.pinned = previous
 	}
+	w.syncZOrderTimer()
 	return err
+}
+
+func (w *Window) syncZOrderTimer() {
+	if w.closed.Load() {
+		return
+	}
+	if w.pinned {
+		setTimer.Call(w.hwnd, zorderTimerID, zorderCheckMillis, 0)
+	} else {
+		killTimer.Call(w.hwnd, zorderTimerID)
+	}
+}
+
+// pokeZOrderCheck asks the UI thread to verify pinned Z-order immediately.
+// Safe to call from any thread (such as the foreground WinEvent callback).
+func (w *Window) pokeZOrderCheck() {
+	if w == nil || w.closed.Load() {
+		return
+	}
+	postMessage.Call(w.hwnd, wmZOrderCheck, 0, 0)
+}
+
+// ensureTopmost re-asserts HWND_TOPMOST without activating the window when
+// another visible external window (such as VMware/RDP fullscreen with
+// WS_EX_TOPMOST) has moved above a pinned client window. Under uiAccess
+// (ZBID_UIACCESS) no desktop window sits above w.hwnd, so this is a no-op.
+func (w *Window) ensureTopmost() {
+	if w.closed.Load() || !w.pinned || !visible(w.hwnd) {
+		return
+	}
+	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 {
+		return
+	}
+	if !occludedByExternalTopWindow(w.hwnd) {
+		return
+	}
+	setWindowPos.Call(w.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate)
+}
+
+func occludedByExternalTopWindow(hwnd uintptr) bool {
+	selfPID := windows.GetCurrentProcessId()
+	for prev, _, _ := getWindow.Call(hwnd, gwHwndPrev); prev != 0; prev, _, _ = getWindow.Call(prev, gwHwndPrev) {
+		if !visible(prev) {
+			continue
+		}
+		var pid uint32
+		getWindowThread.Call(prev, uintptr(unsafe.Pointer(&pid)))
+		if pid == selfPID {
+			continue
+		}
+		if isTransientSystemOverlay(prev) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isTransientSystemOverlay skips IME candidate windows, tooltips and popup
+// menus so the Z-order guard does not fight transient input UI.
+func isTransientSystemOverlay(hwnd uintptr) bool {
+	var buf [64]uint16
+	n, _, _ := getClassName.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return false
+	}
+	switch windows.UTF16ToString(buf[:n]) {
+	case "IME", "MSCTFIME UI", "CiceroUIWndFrame", "tooltips_class32", "#32768":
+		return true
+	}
+	return false
 }
 
 func (w *Window) IsPinned() (bool, error) {
@@ -278,8 +375,118 @@ func (w *Window) ToggleVisibility() (bool, error) {
 	if minimized, _, _ := isIconic.Call(w.hwnd); visible(w.hwnd) && minimized == 0 {
 		command = swHide
 	}
+	// Always use ShowWindow so Windows delivers WM_SHOWWINDOW and MyGo's
+	// DirectComposition/WebView2 surface resumes presenting; when pinned,
+	// follow up with SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE) so fallback
+	// (non-uiAccess) windows also rise back above fullscreen topmost apps.
 	showWindow.Call(w.hwnd, command)
+	if command == swShowNoActivate && w.pinned {
+		setWindowPos.Call(w.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate)
+	}
+	w.emitPlacement(true)
 	return visible(w.hwnd), nil
+}
+
+// Placement reads the window's normal desktop bounds plus maximized and hidden
+// flags. Normal bounds come from GetWindowPlacement so maximized or hidden
+// windows still record their restored coordinates.
+func (w *Window) Placement() (Placement, bool) {
+	if w.closed.Load() {
+		return Placement{}, false
+	}
+	var wp winPlacement
+	wp.Length = uint32(unsafe.Sizeof(wp))
+	var r rect
+	if ok, _, _ := getWindowPlacement.Call(w.hwnd, uintptr(unsafe.Pointer(&wp))); ok != 0 {
+		r = wp.NormalPosition
+	} else if ok, _, _ := getWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return Placement{}, false
+	}
+	zoomed, _, _ := isZoomed.Call(w.hwnd)
+	return Placement{
+		X:         r.Left,
+		Y:         r.Top,
+		Width:     r.Right - r.Left,
+		Height:    r.Bottom - r.Top,
+		Maximized: zoomed != 0 || wp.ShowCmd == swShowMaximized,
+		Hidden:    !visible(w.hwnd),
+	}, true
+}
+
+func (w *Window) emitPlacement(immediate bool) {
+	if w.options.OnPlacementChange == nil || w.closed.Load() {
+		return
+	}
+	if p, ok := w.Placement(); ok {
+		w.options.OnPlacementChange(p, immediate)
+	}
+}
+
+// ApplyPlacement moves and resizes the window into bounds clamped to the
+// current displays' work area, without showing or activating it.
+func (w *Window) ApplyPlacement(p Placement) error {
+	if err := w.check(); err != nil {
+		return err
+	}
+	bounds, err := unionWorkArea()
+	if err == nil {
+		areaW := bounds.Right - bounds.Left
+		areaH := bounds.Bottom - bounds.Top
+		if areaW > 0 && p.Width > areaW {
+			p.Width = areaW
+		}
+		if areaH > 0 && p.Height > areaH {
+			p.Height = areaH
+		}
+		if p.X+p.Width > bounds.Right {
+			p.X = bounds.Right - p.Width
+		}
+		if p.X < bounds.Left {
+			p.X = bounds.Left
+		}
+		if p.Y+p.Height > bounds.Bottom {
+			p.Y = bounds.Bottom - p.Height
+		}
+		if p.Y < bounds.Top {
+			p.Y = bounds.Top
+		}
+	}
+	ok, _, e := setWindowPos.Call(w.hwnd, 0, uintptr(p.X), uintptr(p.Y), uintptr(p.Width), uintptr(p.Height), swpNoZOrder|swpNoActivate)
+	return apiError("SetWindowPos", ok, e)
+}
+
+// ShowRecovered presents a crash-recovered window without stealing foreground
+// focus from whatever fullscreen app or meeting the user is in, and honors a
+// previously hidden (Alt+Shift+H) state.
+func (w *Window) ShowRecovered(maximized, hidden bool) {
+	if w.closed.Load() {
+		return
+	}
+	if hidden {
+		showWindow.Call(w.hwnd, swHide)
+		return
+	}
+	if maximized {
+		showWindow.Call(w.hwnd, swShowMaximized)
+	} else {
+		showWindow.Call(w.hwnd, swShowNoActivate)
+	}
+	if w.pinned {
+		setWindowPos.Call(w.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate)
+	}
+}
+
+// ShowNormal presents the window on an ordinary user launch (maximizing if it
+// was maximized previously).
+func (w *Window) ShowNormal(maximized bool) {
+	if w.closed.Load() {
+		return
+	}
+	if maximized {
+		showWindow.Call(w.hwnd, swShowMaximized)
+	} else {
+		showWindow.Call(w.hwnd, swShow)
+	}
 }
 
 // Move steps the window by one unit in each given direction (-1, 0 or 1)
@@ -311,7 +518,11 @@ func (w *Window) Move(dx, dy int) error {
 	x := clampMove(r.Left, r.Right-r.Left, bounds.Left, bounds.Right, int32(dx)*step)
 	y := clampMove(r.Top, r.Bottom-r.Top, bounds.Top, bounds.Bottom, int32(dy)*step)
 	ok, _, e = setWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
-	return apiError("SetWindowPos", ok, e)
+	if err := apiError("SetWindowPos", ok, e); err != nil {
+		return err
+	}
+	w.emitPlacement(true)
+	return nil
 }
 
 // Close detaches from the window and restores the styles, affinity and
@@ -325,6 +536,7 @@ func (w *Window) Close() error {
 		return err
 	}
 	w.closed.Store(true)
+	killTimer.Call(w.hwnd, zorderTimerID)
 	if w.hooks != nil {
 		w.hooks.stop()
 	}

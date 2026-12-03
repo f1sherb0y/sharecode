@@ -127,7 +127,6 @@ export function ScreenShareMenu() {
       <p className="screen-share-detail">{state?.outputWidth && state?.outputHeight
         ? t('client.screenShare.formatLive', { width: state.outputWidth, height: state.outputHeight })
         : t('client.screenShare.format')}</p>
-      <p className="screen-share-detail">{t('client.screenShare.background')}</p>
       <div role="status" className="screen-share-status" data-live={state?.phase === 'sharing'}>
         <span aria-hidden="true" />{t(`client.screenShare.phase.${state?.phase ?? 'loading'}`)}
       </div>

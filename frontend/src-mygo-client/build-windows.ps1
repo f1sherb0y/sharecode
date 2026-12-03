@@ -41,8 +41,14 @@ try {
     # keys typed while an elevated window has the focus.
     & go run ./cmd/require-admin -file $binary
     Assert-Success 'Administrator manifest'
+    # Temporary installer helper that enables uiAccess="true" under Program Files
+    # using an ephemeral per-machine Code Signing certificate (deleted after signing).
+    $uiaccessHelper = Join-Path $out 'windows-amd64/uiaccess-setup.exe'
+    & go build -o $uiaccessHelper ./cmd/uiaccess-setup
+    Assert-Success 'UIAccess setup helper'
 
     & $ISCC /Q "/DSC_ID=$identity" "/DSC_NAME=$product" "/DSC_EXE=$name.exe" "/DSC_VERSION=$Version" "/DSC_BINARY=$binary" `
+        "/DSC_UIACCESS_HELPER=$uiaccessHelper" `
         "/DSC_OUTPUT_DIR=$out" "/DSC_OUTPUT_NAME=$setup" "/DSC_ICON=$frontend\src-tauri\icons\icon.ico" "$PSScriptRoot\packaging\installer.iss"
     Assert-Success 'Installer'
     $installer = Join-Path $out "$setup.exe"

@@ -44,8 +44,19 @@ type Options struct {
 	// Native watchdog transitions are delivered on the UI thread.
 	OnStealthChange func(StealthState)
 	OnHotkeyStatus  func(HotkeyStatus)
+	// OnPlacementChange fires on the UI thread when the window moves, resizes,
+	// maximizes/restores, or hides/shows. immediate is true for discrete actions
+	// (shortcut move, hide/show) that should flush to disk right away.
+	OnPlacementChange func(p Placement, immediate bool)
 	// MyGo's SetSkipTaskbar updates Explorer and remembers state across shell restarts.
 	SetTaskbarHidden func(bool) error
+}
+
+// Placement captures a window's normal desktop bounds plus maximized/hidden state.
+type Placement struct {
+	X, Y, Width, Height int32
+	Maximized           bool
+	Hidden              bool
 }
 
 // Extended window styles this package owns on the client window.
@@ -119,13 +130,39 @@ func isArrow(vk uint32) bool { return vk >= vkLeft && vk <= vkDown }
 type keyState struct {
 	altLeft, altRight, shiftLeft, shiftRight bool
 	down                                     [256]bool
+	// absorbed records chord keys whose key-down was swallowed by the hook so
+	// GetAsyncKeyState never saw them go down; reconcile preserves their latch
+	// until the hook sees key-up or the modifiers are released.
+	absorbed [256]bool
 }
 
 func (s *keyState) chord() bool { return (s.altLeft || s.altRight) && (s.shiftLeft || s.shiftRight) }
 
+func (s *keyState) anyDown() bool {
+	if s.altLeft || s.altRight || s.shiftLeft || s.shiftRight {
+		return true
+	}
+	for _, vk := range chordKeys {
+		if s.down[vk] {
+			return true
+		}
+	}
+	return false
+}
+
 // update records one key event and reports whether it triggers its chord.
 // Held keys do not repeat, except the arrows.
 func (s *keyState) update(vk, scan uint32, extended, released bool) bool {
+	trigger, _ := s.updateChord(vk, scan, extended, released)
+	return trigger
+}
+
+// updateChord records one key event and reports whether it triggers its chord
+// and whether the low-level hook should absorb the event (preventing it from
+// reaching lower-priority hooks such as VMware/RDP or the focused app). Only
+// chord key-downs while Alt+Shift is held are absorbed; modifiers and key-ups
+// always pass through so input-language switching and key-up state stay intact.
+func (s *keyState) updateChord(vk, scan uint32, extended, released bool) (trigger, absorb bool) {
 	switch vk {
 	case vkLAlt:
 		s.altLeft = !released
@@ -149,12 +186,21 @@ func (s *keyState) update(vk, scan uint32, extended, released bool) bool {
 		}
 	default:
 		if actionFor(vk) != "" {
-			trigger := !released && (!s.down[vk] || isArrow(vk)) && s.chord()
+			if !released && s.chord() {
+				trigger = !s.down[vk] || isArrow(vk)
+				absorb = true
+				s.down[vk] = true
+				s.absorbed[vk] = true
+				return trigger, absorb
+			}
 			s.down[vk] = !released
-			return trigger
+			if released {
+				s.absorbed[vk] = false
+			}
+			return false, false
 		}
 	}
-	return false
+	return false, false
 }
 
 // hookGrace is how long what the keyboard hook reported about a key stands
@@ -198,6 +244,12 @@ func (s *keyState) reconcile(polled keyState, seen *keyTimes, now time.Time) (mi
 	for _, vk := range chordKeys {
 		if seen.fresh(now, vk) {
 			polled.down[vk] = s.down[vk]
+			polled.absorbed[vk] = s.absorbed[vk]
+		} else if s.absorbed[vk] && polled.chord() {
+			// A hook-absorbed key-down never updated GetAsyncKeyState; keep it
+			// latched until the unabsorbed key-up arrives or modifiers release.
+			polled.down[vk] = s.down[vk]
+			polled.absorbed[vk] = true
 		}
 		if polled.chord() && polled.down[vk] && !s.down[vk] {
 			missed = append(missed, vk)

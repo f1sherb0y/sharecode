@@ -682,6 +682,17 @@ test('native and real Monaco scrollbars use transparent tracks and adjustable tr
         assert.equal(standard.length, 2, 'standard scrollbar defines thumb and track colours')
         assert.equal(standard[1][3], 0, 'standard scrollbar track is transparent')
         near(standard[0][3], color[3], 'standard native and Monaco thumbs agree')
+        // Monaco's default current-line highlight must never draw a visible box in transparent mode.
+        const currentLine = await page.evaluate(() => {
+          const el = document.querySelector('.client-content .monaco-editor .view-overlays .current-line')
+          if (!el) return null
+          const s = getComputedStyle(el)
+          return { border: s.borderTopWidth, bg: s.backgroundColor }
+        })
+        if (currentLine) {
+          assert.equal(currentLine.border, '0px', `Monaco current-line border visible: ${JSON.stringify(currentLine)}`)
+          assert.equal(currentLine.bg, 'rgba(0, 0, 0, 0)', `Monaco current-line fill visible: ${JSON.stringify(currentLine)}`)
+        }
       }
     }
     await page.evaluate(() => window.scrollEditor.dispose())
